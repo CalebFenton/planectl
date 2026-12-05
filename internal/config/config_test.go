@@ -31,3 +31,16 @@ func TestSaveIsOwnerOnlyAndEnvironmentOverridesIt(t *testing.T) {
 		t.Errorf("Load() = %+v, want %+v", got, want)
 	}
 }
+
+func TestEnvironmentAloneConfiguresWithoutAConfigDirectory(t *testing.T) {
+	for _, env := range []string{"PLANECTL_CONFIG", "HOME", "XDG_CONFIG_HOME"} {
+		t.Setenv(env, "")
+	}
+	t.Setenv("PLANE_URL", "https://env")
+	t.Setenv("PLANE_API_KEY", "env-key")
+	t.Setenv("PLANE_WORKSPACE", "env-ws")
+	got, err := Load()
+	if want := (Config{URL: "https://env", APIKey: "env-key", Workspace: "env-ws"}); err != nil || got != want {
+		t.Errorf("Load() = %+v, %v; want %+v", got, err, want)
+	}
+}

@@ -2,6 +2,7 @@
 package config
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -32,31 +33,25 @@ func Path() (string, error) {
 }
 
 // Load reads the saved config, a missing file being an empty one, then
-// applies the environment overrides.
+// applies the environment overrides. Without a config directory ($HOME
+// unset, as in some containers) the environment alone configures.
 func Load() (Config, error) {
 	var c Config
-	path, err := Path()
-	if err != nil {
-		return c, err
-	}
-	data, err := os.ReadFile(path) //nolint:gosec // G304: the path is planectl's own config file
-
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-	case err != nil:
-		return c, err
-	default:
-		if err := json.Unmarshal(data, &c); err != nil {
-			return c, fmt.Errorf("%s: %w", path, err)
+	if path, err := Path(); err == nil {
+		data, err := os.ReadFile(path) //nolint:gosec // G304: the path is planectl's own config file
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+		case err != nil:
+			return c, err
+		default:
+			if err := json.Unmarshal(data, &c); err != nil {
+				return c, fmt.Errorf("%s: %w", path, err)
+			}
 		}
 	}
-	for env, field := range map[string]*string{
-		"PLANE_URL": &c.URL, "PLANE_API_KEY": &c.APIKey, "PLANE_WORKSPACE": &c.Workspace,
-	} {
-		if v := os.Getenv(env); v != "" {
-			*field = v
-		}
-	}
+	c.URL = cmp.Or(os.Getenv("PLANE_URL"), c.URL)
+	c.APIKey = cmp.Or(os.Getenv("PLANE_API_KEY"), c.APIKey)
+	c.Workspace = cmp.Or(os.Getenv("PLANE_WORKSPACE"), c.Workspace)
 	return c, nil
 }
 
@@ -80,6 +75,9 @@ func Save(c Config) (string, error) {
 		return "", err
 	}
 	_, err = f.Write(append(data, '\n'))
+	if err == nil {
+		err = f.Sync()
+	}
 	if closeErr := f.Close(); err == nil {
 		err = closeErr
 	}
@@ -93,14 +91,12 @@ func Save(c Config) (string, error) {
 	return path, nil
 }
 
-// Remove deletes the saved config; a missing file is not an error.
+// Remove deletes the saved config and returns its path. A missing file
+// gives an error that is fs.ErrNotExist.
 func Remove() (string, error) {
 	path, err := Path()
 	if err != nil {
 		return "", err
 	}
-	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return path, err
-	}
-	return path, nil
+	return path, os.Remove(path)
 }

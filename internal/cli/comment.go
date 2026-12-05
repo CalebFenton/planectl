@@ -13,12 +13,9 @@ import (
 )
 
 func newCommentCmd(a *app) *cobra.Command {
-	cmd := &cobra.Command{Use: "comment", Short: "Read and add work item comments"}
-	cmd.AddCommand(newCommentListCmd(a), newCommentCreateCmd(a))
-	return cmd
+	return group("comment", "Read and add work item comments", newCommentListCmd(a), newCommentCreateCmd(a))
 }
 
-// comments returns a work item's comments, oldest first.
 func (a *app) comments(ctx context.Context, is plane.Issue) ([]CommentView, error) {
 	cms, err := a.client.Comments(ctx, is.Project.ID, is.ID)
 	if err != nil {
@@ -40,7 +37,7 @@ func newCommentListCmd(a *app) *cobra.Command {
 		Use:   "list ID",
 		Short: "List a work item's comments, oldest first",
 		Args:  cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
+		RunE: a.online(func(cmd *cobra.Command, args []string) error {
 			is, err := a.getIssue(cmd.Context(), args[0])
 			if err != nil {
 				return err
@@ -58,21 +55,24 @@ func newCommentListCmd(a *app) *cobra.Command {
 				}
 				return nil
 			})
-		},
+		}),
 	}
 }
 
 func newCommentCreateCmd(a *app) *cobra.Command {
-	var body, bodyFile string
 	cmd := &cobra.Command{
 		Use:   "create ID",
 		Short: "Add a Markdown comment to a work item",
 		Example: `  planectl comment create ENG-12 --body "Fixed in abc123"
   git log -1 --format=%B | planectl comment create ENG-12 --body-file -`,
 		Args: cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
+		RunE: a.online(func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
-			text, err := a.readText(body, bodyFile)
+			id, err := plane.ParseIdentifier(args[0])
+			if err != nil {
+				return err
+			}
+			text, err := a.readText(cmd, "body")
 			if err != nil {
 				return err
 			}
@@ -83,7 +83,7 @@ func newCommentCreateCmd(a *app) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			is, err := a.getIssue(ctx, args[0])
+			is, err := a.client.Issue(ctx, id)
 			if err != nil {
 				return err
 			}
@@ -91,19 +91,25 @@ func newCommentCreateCmd(a *app) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			// Plane returns a new comment's actor as an id, even with
+			// expand=actor; the key's user wrote it.
+			me, err := a.cache.whoami(ctx)
+			if err != nil {
+				return err
+			}
+			cm.Actor.Obj = &me
 			out, err := commentView(cm)
 			if err != nil {
 				return err
 			}
 			return a.emit(out, func() error {
-				v, err := a.view(ctx, is)
-				fmt.Fprintf(a.out, "Commented on %s\n", v.Identifier)
-				return err
+				fmt.Fprintf(a.out, "Commented on %s\n", id)
+				return nil
 			})
-		},
+		}),
 	}
-	cmd.Flags().StringVarP(&body, "body", "b", "", "comment, Markdown")
-	cmd.Flags().StringVar(&bodyFile, "body-file", "", "read the Markdown comment from this file (- for stdin)")
+	cmd.Flags().StringP("body", "b", "", "comment, Markdown")
+	cmd.Flags().String("body-file", "", "read the Markdown comment from this file (- for stdin)")
 	cmd.MarkFlagsMutuallyExclusive("body", "body-file")
 	cmd.MarkFlagsOneRequired("body", "body-file")
 	return cmd

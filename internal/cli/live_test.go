@@ -56,7 +56,7 @@ func TestLive(t *testing.T) {
 		parent.Priority != "high" || len(parent.Assignees) != 1 {
 		t.Fatalf("created %+v", parent)
 	}
-	decode(pl("issue", "create", "-P", ident, "-t", "child", "--parent", parent.Identifier, "-a", "me",
+	decode(pl("issue", "create", "-P", ident, "-t", "child", "--parent", parent.Identifier, "-a", "me", "-r", "urgent",
 		"--target-date", "2026-12-20", "-d", "temporary", "-j"), &child)
 	if child.Parent != parent.Identifier || child.TargetDate != "2026-12-20" {
 		t.Fatalf("created %+v", child)
@@ -68,7 +68,13 @@ func TestLive(t *testing.T) {
 		t.Fatalf("updated %+v", updated)
 	}
 
-	pl("comment", "create", child.Identifier, "-b", "first")
+	var me UserView
+	var first CommentView
+	decode(pl("whoami", "-j"), &me)
+	decode(pl("comment", "create", child.Identifier, "-b", "first", "-j"), &first)
+	if first.Author != me.DisplayName {
+		t.Fatalf("comment author %q, want %q", first.Author, me.DisplayName)
+	}
 	pl("comment", "create", child.Identifier, "-b", "second **bold**")
 	var comments []CommentView
 	decode(pl("comment", "list", child.Identifier, "-j"), &comments)
@@ -89,7 +95,7 @@ func TestLive(t *testing.T) {
 		t.Fatalf("list %+v, want child then parent", list)
 	}
 	decode(pl("issue", "list", "-P", ident, "--sort", "priority", "-j"), &byPriority)
-	if len(byPriority) != 2 || byPriority[0].Identifier != parent.Identifier {
-		t.Fatalf("priority sort gave %+v, want the high-priority %s first", byPriority, parent.Identifier)
+	if len(byPriority) != 2 || byPriority[0].Identifier != child.Identifier {
+		t.Fatalf("priority sort gave %+v, want the urgent %s before the high one", byPriority, child.Identifier)
 	}
 }

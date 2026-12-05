@@ -9,9 +9,8 @@ import (
 	"github.com/CalebFenton/planectl/internal/plane"
 )
 
-// cache resolves the names people type (project identifiers, state and
-// label names, emails, "me") to objects, fetching each list at most once
-// per invocation.
+// cache resolves the names people type to objects, fetching each list at
+// most once per invocation.
 type cache struct {
 	client   *plane.Client
 	me       *plane.User
@@ -31,7 +30,6 @@ func newCache(c *plane.Client) *cache {
 	}
 }
 
-// perProject holds one list per project id.
 type perProject[T any] map[string][]T
 
 func (m perProject[T]) get(ctx context.Context, projectID string, fetch func(context.Context, string) ([]T, error)) ([]T, error) {
@@ -65,7 +63,11 @@ func find[T any](items []T, key, kind, where, listCmd string, keys func(T) (id s
 	case 0:
 		return zero, fmt.Errorf("%s has no %s %q (%s lists them)", where, kind, key, listCmd)
 	default:
-		return zero, fmt.Errorf("%s has %d %ss named %q; use the id (%s lists them)", where, len(named), kind, key, listCmd)
+		ids := make([]string, len(named))
+		for i, item := range named {
+			ids[i], _ = keys(item)
+		}
+		return zero, fmt.Errorf("%s has %d %ss named %q; use one of their ids: %s", where, len(named), kind, key, strings.Join(ids, ", "))
 	}
 }
 
@@ -80,7 +82,6 @@ func (c *cache) allProjects(ctx context.Context) ([]plane.Project, error) {
 	return c.projects, nil
 }
 
-// project finds a project by identifier, name or id.
 func (c *cache) project(ctx context.Context, key string) (plane.Project, error) {
 	projects, err := c.allProjects(ctx)
 	if err != nil {
@@ -112,7 +113,6 @@ func (c *cache) whoami(ctx context.Context) (plane.User, error) {
 	return *c.me, nil
 }
 
-// user resolves "me", an email, a display name or a full name to a member.
 func (c *cache) user(ctx context.Context, key string) (plane.User, error) {
 	if strings.EqualFold(key, "me") {
 		return c.whoami(ctx)
@@ -123,7 +123,7 @@ func (c *cache) user(ctx context.Context, key string) (plane.User, error) {
 	}
 	return find(members, key, "member", "workspace "+c.client.Workspace, "planectl user list",
 		func(u plane.User) (string, []string) {
-			return u.ID, []string{u.Email, u.DisplayName, strings.TrimSpace(u.FirstName + " " + u.LastName)}
+			return u.ID, []string{u.Email, u.DisplayName, fullName(u)}
 		})
 }
 

@@ -22,7 +22,8 @@ const (
 	maxRetries = 5
 	// maxRetryWait caps one wait, whatever Retry-After asks for.
 	maxRetryWait = time.Minute
-	// perPage is the page size of every list; Plane accepts up to 1000.
+	// perPage keeps a list that stops early from reading far past its stop;
+	// Plane accepts up to 1000.
 	perPage = 100
 )
 
@@ -34,7 +35,7 @@ type Client struct {
 	http      *http.Client
 }
 
-// New returns a client with a 30-second request timeout.
+// New returns a client for one workspace of the Plane instance at baseURL.
 func New(baseURL, apiKey, workspace string) *Client {
 	return &Client{
 		BaseURL:   strings.TrimRight(baseURL, "/"),
@@ -44,7 +45,7 @@ func New(baseURL, apiKey, workspace string) *Client {
 			Timeout: 30 * time.Second,
 			// Plane answers a path without its trailing slash with 301.
 			// Following it would resend a POST, PATCH or DELETE as a GET,
-			// and send X-API-Key to wherever Location points.
+			// and send X-Api-Key to wherever Location points.
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 	}
@@ -59,22 +60,26 @@ type APIError struct {
 }
 
 func (e *APIError) Error() string {
+	msg := fmt.Sprintf("%s %s: HTTP %d", e.Method, e.Path, e.Status)
 	body := strings.TrimSpace(e.Body)
+	if body == "" {
+		return msg
+	}
 	if len(body) > 500 {
 		body = strings.ToValidUTF8(body[:500], "") + "…"
 	}
-	return fmt.Sprintf("%s %s: HTTP %d: %s", e.Method, e.Path, e.Status, body)
+	return msg + ": " + body
 }
 
 func (c *Client) workspacePath(path string) string {
 	return "workspaces/" + url.PathEscape(c.Workspace) + "/" + path
 }
 
-// do sends one request and decodes a JSON response into out unless out
-// is nil.
+// do sends one request and decodes its JSON response into out; a nil out
+// ignores the response.
 func (c *Client) do(ctx context.Context, method, path string, query url.Values, body, out any) error {
 	raw, err := c.Raw(ctx, method, path, query, body)
-	if err != nil || out == nil || len(raw) == 0 {
+	if err != nil || out == nil {
 		return err
 	}
 	if err := json.Unmarshal(raw, out); err != nil {
@@ -83,9 +88,8 @@ func (c *Client) do(ctx context.Context, method, path string, query url.Values, 
 	return nil
 }
 
-// Raw sends one request to /api/v1/<path> and returns the response body.
-// path must end with a slash. body, when not nil, is sent as JSON; a
-// json.RawMessage goes as is.
+// Raw sends one request to /api/v1/<path>, which must end with a slash,
+// and returns the response body. A non-nil body is sent as JSON.
 func (c *Client) Raw(ctx context.Context, method, path string, query url.Values, body any) ([]byte, error) {
 	var payload []byte
 	if body != nil {
@@ -125,10 +129,11 @@ func (c *Client) Raw(ctx context.Context, method, path string, query url.Values,
 			case <-time.After(retryDelay(resp.Header.Get("Retry-After"), attempt)):
 			}
 		case resp.StatusCode >= 300 && resp.StatusCode < 400:
-			return nil, &APIError{
-				Method: method, Path: path, Status: resp.StatusCode,
-				Body: "redirect to " + resp.Header.Get("Location") + "; API paths end with /",
+			msg := "redirect to " + resp.Header.Get("Location")
+			if !strings.HasSuffix(path, "/") {
+				msg += "; API paths end with /"
 			}
+			return nil, &APIError{Method: method, Path: path, Status: resp.StatusCode, Body: msg}
 		case resp.StatusCode < 200 || resp.StatusCode > 299:
 			return nil, &APIError{Method: method, Path: path, Status: resp.StatusCode, Body: string(data)}
 		default:
@@ -138,18 +143,18 @@ func (c *Client) Raw(ctx context.Context, method, path string, query url.Values,
 }
 
 // retryDelay reads Retry-After in either form RFC 9110 allows, seconds or
-// an HTTP date, else backs off exponentially from one second.
+// an HTTP date, else backs off exponentially.
 func retryDelay(header string, attempt int) time.Duration {
 	d := time.Second << attempt
 	if s, err := strconv.Atoi(header); err == nil {
-		d = time.Duration(s) * time.Second
+		// Capped before the multiplication, which overflows past 292 years.
+		d = time.Duration(min(s, int(maxRetryWait/time.Second))) * time.Second
 	} else if t, err := http.ParseTime(header); err == nil {
 		d = time.Until(t)
 	}
 	return min(max(d, 0), maxRetryWait)
 }
 
-// page is one page of a cursor-paginated list.
 type page[T any] struct {
 	Results         []T    `json:"results"`
 	NextCursor      string `json:"next_cursor"`

@@ -29,19 +29,15 @@ func checkPriority(p string) (string, error) {
 	return p, nil
 }
 
-// isNone reports whether a flag value asks to clear the field.
 func isNone(s string) bool {
 	return strings.EqualFold(s, "none") || strings.EqualFold(s, "unassigned")
 }
 
 func newIssueCmd(a *app) *cobra.Command {
-	cmd := &cobra.Command{
-		Use:     "issue",
-		Aliases: []string{"work-item", "wi"},
-		Short:   "List, read, create and change work items",
-	}
-	cmd.AddCommand(newIssueListCmd(a), newIssueGetCmd(a), newIssueCreateCmd(a), newIssueUpdateCmd(a),
+	cmd := group("issue", "List, read, create and change work items",
+		newIssueListCmd(a), newIssueGetCmd(a), newIssueCreateCmd(a), newIssueUpdateCmd(a),
 		newIssueSearchCmd(a), newIssueRelateCmd(a), newIssueRelationsCmd(a))
+	cmd.Aliases = []string{"work-item", "wi"}
 	return cmd
 }
 
@@ -49,11 +45,11 @@ func newIssueCmd(a *app) *cobra.Command {
 // endpoint filters on nothing but external ids.
 type issueFilter struct {
 	includeCompleted bool
-	states           []string // lower-case names, any of
+	states           []string // names or ids, any of
 	groups           []string // any of
 	assigneeID       string
 	unassigned       bool
-	labels           []string // lower-case names, all of
+	labels           []string // names or ids, all of
 	priority         string
 }
 
@@ -66,7 +62,9 @@ func (f issueFilter) keep(is plane.Issue) bool {
 		(st.Group == "completed" || st.Group == "cancelled") {
 		return false
 	}
-	if len(f.states) > 0 && !slices.Contains(f.states, strings.ToLower(st.Name)) {
+	if len(f.states) > 0 && !slices.ContainsFunc(f.states, func(want string) bool {
+		return want == is.State.ID || strings.EqualFold(want, st.Name)
+	}) {
 		return false
 	}
 	if len(f.groups) > 0 && !slices.Contains(f.groups, st.Group) {
@@ -83,7 +81,7 @@ func (f issueFilter) keep(is plane.Issue) bool {
 	}
 	for _, want := range f.labels {
 		if !slices.ContainsFunc(is.Labels, func(l plane.Expandable[plane.Label]) bool {
-			return l.Obj != nil && strings.EqualFold(l.Obj.Name, want)
+			return want == l.ID || l.Obj != nil && strings.EqualFold(want, l.Obj.Name)
 		}) {
 			return false
 		}
@@ -102,7 +100,10 @@ var issueSorts = map[string]issueSort{
 	"created": {"-created_at", func(a, b plane.Issue) int { return b.CreatedAt.Compare(a.CreatedAt) }},
 	"updated": {"-updated_at", func(a, b plane.Issue) int { return b.UpdatedAt.Compare(a.UpdatedAt) }},
 	"priority": {"priority", func(a, b plane.Issue) int {
-		return cmp.Compare(slices.Index(priorities, a.Priority), slices.Index(priorities, b.Priority))
+		return cmp.Or(
+			cmp.Compare(slices.Index(priorities, a.Priority), slices.Index(priorities, b.Priority)),
+			b.CreatedAt.Compare(a.CreatedAt),
+		)
 	}},
 }
 
@@ -126,7 +127,7 @@ and filters them itself; --limit stops it once enough items matched.`,
   planectl issue list --project ENG --state "In Progress" --label bug
   planectl issue list --state-group started,unstarted --json | jq -r '.[].identifier'`,
 		Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
+		RunE: a.online(func(cmd *cobra.Command, _ []string) error {
 			ctx := cmd.Context()
 			if limit < 0 {
 				return fmt.Errorf("--limit %d is negative; 0 lists all", limit)
@@ -135,19 +136,13 @@ and filters them itself; --limit stops it once enough items matched.`,
 			if !ok {
 				return fmt.Errorf("--sort %q is not created, updated or priority", sortBy)
 			}
-			f := issueFilter{includeCompleted: includeCompleted}
-			for _, s := range states {
-				f.states = append(f.states, strings.ToLower(s))
-			}
+			f := issueFilter{includeCompleted: includeCompleted, states: states, labels: labels}
 			for _, g := range groups {
 				g = strings.ToLower(g)
 				if !slices.Contains(stateGroups, g) {
 					return fmt.Errorf("state group %q is not one of %s", g, strings.Join(stateGroups, ", "))
 				}
 				f.groups = append(f.groups, g)
-			}
-			for _, l := range labels {
-				f.labels = append(f.labels, strings.ToLower(l))
 			}
 			if priority != "" {
 				var err error
@@ -170,8 +165,8 @@ and filters them itself; --limit stops it once enough items matched.`,
 			if err != nil {
 				return err
 			}
-			// The newest items overall are among each project's newest, so
-			// reading up to limit from each and merging is exact.
+			// Each project's list arrives in sort order, so the first limit
+			// matches of every project hold the first limit overall.
 			var issues []plane.Issue
 			for _, p := range projects {
 				n := 0
@@ -193,19 +188,15 @@ and filters them itself; --limit stops it once enough items matched.`,
 			if limit > 0 && len(issues) > limit {
 				issues = issues[:limit]
 			}
-			views, err := a.views(ctx, issues)
-			if err != nil {
-				return err
-			}
-			return a.printIssues(views)
-		},
+			return a.printIssues(ctx, issues)
+		}),
 	}
 	fl := cmd.Flags()
 	fl.StringVarP(&project, "project", "P", "", "project identifier, name or id (default: every active project)")
 	fl.StringVarP(&assignee, "assignee", "a", "", "assignee: me, an email, a display name, or none")
-	fl.StringSliceVarP(&states, "state", "s", nil, "state names, comma-separated (any of)")
+	fl.StringSliceVarP(&states, "state", "s", nil, "state names or ids, comma-separated (any of)")
 	fl.StringSliceVar(&groups, "state-group", nil, "state groups, comma-separated: "+strings.Join(stateGroups, ", "))
-	fl.StringSliceVar(&labels, "label", nil, "label names, comma-separated (all of)")
+	fl.StringSliceVar(&labels, "label", nil, "label names or ids, comma-separated (all of)")
 	fl.StringVarP(&priority, "priority", "r", "", "priority: "+strings.Join(priorities, ", "))
 	fl.BoolVarP(&includeCompleted, "include-completed", "c", false, "include completed and cancelled work items")
 	fl.IntVarP(&limit, "limit", "l", 50, "most work items to print; 0 prints all")
@@ -213,18 +204,21 @@ and filters them itself; --limit stops it once enough items matched.`,
 	return cmd
 }
 
-// listProjects returns the named project, or every active project when
-// key is empty.
 func (a *app) listProjects(ctx context.Context, key string) ([]plane.Project, error) {
 	if key != "" {
 		p, err := a.cache.project(ctx, key)
-		return []plane.Project{p}, err
+		if err != nil {
+			return nil, err
+		}
+		return []plane.Project{p}, nil
 	}
 	all, err := a.cache.allProjects(ctx)
-	return slices.DeleteFunc(slices.Clone(all), func(p plane.Project) bool { return p.ArchivedAt != nil }), err
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(slices.Clone(all), func(p plane.Project) bool { return p.ArchivedAt != nil }), nil
 }
 
-// getIssue fetches a work item by identifier.
 func (a *app) getIssue(ctx context.Context, ident string) (plane.Issue, error) {
 	id, err := plane.ParseIdentifier(ident)
 	if err != nil {
@@ -240,7 +234,7 @@ func newIssueGetCmd(a *app) *cobra.Command {
 		Short:   "Show one work item",
 		Example: `  planectl issue get ENG-12 --json | jq -r .description`,
 		Args:    cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
+		RunE: a.online(func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			is, err := a.getIssue(ctx, args[0])
 			if err != nil {
@@ -256,7 +250,7 @@ func newIssueGetCmd(a *app) *cobra.Command {
 				}
 			}
 			return a.emit(v, func() error { return a.printIssue(v) })
-		},
+		}),
 	}
 	cmd.Flags().BoolVar(&comments, "comments", false, "include the comments")
 	return cmd
@@ -286,20 +280,18 @@ func (a *app) printIssue(v IssueView) error {
 	return nil
 }
 
-// issueFields are the flags create and update share.
 type issueFields struct {
-	title, description, descriptionFile string
-	state, priority, parent             string
-	startDate, targetDate               string
-	assignees                           []string
-	cycle, module                       string
+	title, state, priority, parent string
+	startDate, targetDate          string
+	assignees                      []string
+	cycle, module                  string
 }
 
 func (f *issueFields) register(cmd *cobra.Command, parentHelp string) {
 	fl := cmd.Flags()
 	fl.StringVarP(&f.title, "title", "t", "", "title")
-	fl.StringVarP(&f.description, "description", "d", "", "description, Markdown")
-	fl.StringVar(&f.descriptionFile, "description-file", "", "read the Markdown description from this file (- for stdin)")
+	fl.StringP("description", "d", "", "description, Markdown")
+	fl.String("description-file", "", "read the Markdown description from this file (- for stdin)")
 	cmd.MarkFlagsMutuallyExclusive("description", "description-file")
 	fl.StringVarP(&f.state, "state", "s", "", "state name")
 	fl.StringVarP(&f.priority, "priority", "r", "", "priority: "+strings.Join(priorities, ", "))
@@ -320,7 +312,7 @@ func (f *issueFields) fields(ctx context.Context, a *app, cmd *cobra.Command, p 
 		out["name"] = f.title
 	}
 	if set("description") || set("description-file") {
-		text, err := a.readText(f.description, f.descriptionFile)
+		text, err := a.readText(cmd, "description")
 		if err != nil {
 			return nil, err
 		}
@@ -382,76 +374,106 @@ func (f *issueFields) fields(ctx context.Context, a *app, cmd *cobra.Command, p 
 	return out, nil
 }
 
-// addToCycleAndModule applies --cycle and --module, which are separate
-// endpoints, once the work item exists.
-func (f *issueFields) addToCycleAndModule(ctx context.Context, a *app, p plane.Project, issueID string) error {
-	if f.cycle != "" {
-		c, err := a.cache.cycle(ctx, p, f.cycle)
-		if err != nil {
-			return err
+// membership holds cycle and module changes, which Plane takes on their own
+// endpoints, not in a work item's fields.
+type membership struct{ addCycle, addModule, removeCycle, removeModule string }
+
+// membershipIDs resolves the names in m to ids before anything is written,
+// so a misspelt name changes nothing.
+func (a *app) membershipIDs(ctx context.Context, p plane.Project, m membership) (membership, error) {
+	cycleID := func(name string) (string, error) {
+		if name == "" {
+			return "", nil
 		}
-		if err := a.client.AddToCycle(ctx, p.ID, c.ID, issueID); err != nil {
-			return err
-		}
+		c, err := a.cache.cycle(ctx, p, name)
+		return c.ID, err
 	}
-	if f.module != "" {
-		m, err := a.cache.module(ctx, p, f.module)
-		if err != nil {
+	moduleID := func(name string) (string, error) {
+		if name == "" {
+			return "", nil
+		}
+		mod, err := a.cache.module(ctx, p, name)
+		return mod.ID, err
+	}
+	var ids membership
+	var err error
+	if ids.addCycle, err = cycleID(m.addCycle); err != nil {
+		return ids, err
+	}
+	if ids.removeCycle, err = cycleID(m.removeCycle); err != nil {
+		return ids, err
+	}
+	if ids.addModule, err = moduleID(m.addModule); err != nil {
+		return ids, err
+	}
+	ids.removeModule, err = moduleID(m.removeModule)
+	return ids, err
+}
+
+func (a *app) setMembership(ctx context.Context, projectID, issueID string, ids membership) error {
+	for _, step := range []struct {
+		id string
+		do func(ctx context.Context, projectID, id, issueID string) error
+	}{
+		{ids.addCycle, a.client.AddToCycle},
+		{ids.addModule, a.client.AddToModule},
+		{ids.removeCycle, a.client.RemoveFromCycle},
+		{ids.removeModule, a.client.RemoveFromModule},
+	} {
+		if step.id == "" {
+			continue
+		}
+		if err := step.do(ctx, projectID, step.id, issueID); err != nil {
 			return err
 		}
-		return a.client.AddToModule(ctx, p.ID, m.ID, issueID)
 	}
 	return nil
 }
 
 func newIssueCreateCmd(a *app) *cobra.Command {
 	var (
-		f       issueFields
-		project string
-		labels  []string
+		f      issueFields
+		labels []string
 	)
-	cmd := &cobra.Command{
+	cmd := projectCmd(a, &cobra.Command{
 		Use:   "create",
 		Short: "Create a work item",
 		Example: `  planectl issue create --project ENG --title "Fix login" --assignee me --label bug
   planectl issue create -P ENG -t "Spec" --description-file spec.md --json | jq -r .identifier`,
 		Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			ctx := cmd.Context()
-			p, err := a.cache.project(ctx, project)
-			if err != nil {
-				return err
-			}
-			fields, err := f.fields(ctx, a, cmd, p, false)
-			if err != nil {
-				return err
-			}
-			if len(labels) > 0 {
-				ids := []string{}
-				for _, name := range labels {
-					l, err := a.cache.label(ctx, p, name)
-					if err != nil {
-						return err
-					}
-					ids = append(ids, l.ID)
+	}, func(cmd *cobra.Command, p plane.Project, _ []string) error {
+		ctx := cmd.Context()
+		fields, err := f.fields(ctx, a, cmd, p, false)
+		if err != nil {
+			return err
+		}
+		if len(labels) > 0 {
+			ids := []string{}
+			for _, name := range labels {
+				l, err := a.cache.label(ctx, p, name)
+				if err != nil {
+					return err
 				}
-				fields["labels"] = ids
+				ids = append(ids, l.ID)
 			}
-			created, err := a.client.CreateIssue(ctx, p.ID, fields)
-			if err != nil {
-				return err
-			}
-			if err := f.addToCycleAndModule(ctx, a, p, created.ID); err != nil {
-				id := plane.Identifier{Project: p.Identifier, Sequence: created.SequenceID}
-				return fmt.Errorf("created %s, then: %w", id, err)
-			}
-			return a.printStored(ctx, p.ID, created.ID)
-		},
-	}
+			fields["labels"] = ids
+		}
+		ids, err := a.membershipIDs(ctx, p, membership{addCycle: f.cycle, addModule: f.module})
+		if err != nil {
+			return err
+		}
+		created, err := a.client.CreateIssue(ctx, p.ID, fields)
+		if err != nil {
+			return err
+		}
+		if err := a.setMembership(ctx, p.ID, created.ID, ids); err != nil {
+			id := plane.Identifier{Project: p.Identifier, Sequence: created.SequenceID}
+			return fmt.Errorf("created %s, then: %w", id, err)
+		}
+		return a.printStored(ctx, p.ID, created.ID)
+	})
 	f.register(cmd, "parent work item, such as ENG-3")
-	cmd.Flags().StringVarP(&project, "project", "P", "", "project identifier, name or id (required)")
 	cmd.Flags().StringSliceVar(&labels, "label", nil, "label names, comma-separated")
-	_ = cmd.MarkFlagRequired("project")
 	_ = cmd.MarkFlagRequired("title")
 	return cmd
 }
@@ -472,13 +494,13 @@ assignee (none clears them); --parent none, --start-date none and
   planectl issue update ENG-12 --add-label blocked --remove-label triage
   planectl issue update ENG-12 --cycle "Sprint 4"`,
 		Args: cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
+		RunE: a.online(func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			is, err := a.getIssue(ctx, args[0])
 			if err != nil {
 				return err
 			}
-			p, err := a.cache.project(ctx, is.Project.ID)
+			p, err := a.issueProject(ctx, is)
 			if err != nil {
 				return err
 			}
@@ -509,7 +531,11 @@ assignee (none clears them); --parent none, --start-date none and
 				}
 				fields["labels"] = ids
 			}
-			if len(fields) == 0 && f.cycle == "" && f.module == "" && removeFromCycle == "" && removeFromModule == "" {
+			ids, err := a.membershipIDs(ctx, p, membership{f.cycle, f.module, removeFromCycle, removeFromModule})
+			if err != nil {
+				return err
+			}
+			if len(fields) == 0 && ids == (membership{}) {
 				return errors.New("nothing to change: pass at least one flag")
 			}
 			if len(fields) > 0 {
@@ -517,29 +543,12 @@ assignee (none clears them); --parent none, --start-date none and
 					return err
 				}
 			}
-			if err := f.addToCycleAndModule(ctx, a, p, is.ID); err != nil {
-				return err
-			}
-			if removeFromCycle != "" {
-				c, err := a.cache.cycle(ctx, p, removeFromCycle)
-				if err != nil {
-					return err
-				}
-				if err := a.client.RemoveFromCycle(ctx, p.ID, c.ID, is.ID); err != nil {
-					return err
-				}
-			}
-			if removeFromModule != "" {
-				m, err := a.cache.module(ctx, p, removeFromModule)
-				if err != nil {
-					return err
-				}
-				if err := a.client.RemoveFromModule(ctx, p.ID, m.ID, is.ID); err != nil {
-					return err
-				}
+			if err := a.setMembership(ctx, p.ID, is.ID, ids); err != nil {
+				id := plane.Identifier{Project: p.Identifier, Sequence: is.SequenceID}
+				return fmt.Errorf("updated %s, then: %w", id, err)
 			}
 			return a.printStored(ctx, p.ID, is.ID)
-		},
+		}),
 	}
 	f.register(cmd, "parent work item, such as ENG-3, or none")
 	fl := cmd.Flags()
@@ -550,8 +559,8 @@ assignee (none clears them); --parent none, --start-date none and
 	return cmd
 }
 
-// printStored reads a work item back and prints it, so the output shows
-// what Plane stored.
+// printStored reads the work item back with its fields expanded: create and
+// update return related fields as ids.
 func (a *app) printStored(ctx context.Context, projectID, issueID string) error {
 	is, err := a.client.IssueByID(ctx, projectID, issueID)
 	if err != nil {
@@ -573,7 +582,7 @@ func newIssueSearchCmd(a *app) *cobra.Command {
 		Use:   "search QUERY",
 		Short: "Find work items by title or number across the workspace",
 		Args:  cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
+		RunE: a.online(func(cmd *cobra.Command, args []string) error {
 			hits, err := a.client.Search(cmd.Context(), args[0], limit)
 			if err != nil {
 				return err
@@ -581,17 +590,18 @@ func newIssueSearchCmd(a *app) *cobra.Command {
 			type hit struct {
 				ID         string `json:"id"`
 				Identifier string `json:"identifier"`
+				URL        string `json:"url"`
 				Title      string `json:"title"`
 			}
 			out := make([]hit, 0, len(hits))
-			rows := make([][]string, 0, len(hits))
 			for _, h := range hits {
-				id := plane.Identifier{Project: h.ProjectIdentifier, Sequence: h.SequenceID}.String()
-				out = append(out, hit{ID: h.ID, Identifier: id, Title: h.Name})
-				rows = append(rows, []string{id, truncate(h.Name, 90)})
+				id := plane.Identifier{Project: h.ProjectIdentifier, Sequence: h.SequenceID}
+				out = append(out, hit{ID: h.ID, Identifier: id.String(), URL: a.issueURL(id), Title: h.Name})
 			}
-			return a.emit(out, func() error { return a.table([]string{"ID", "TITLE"}, rows) })
-		},
+			return emitTable(a, out, []string{"ID", "TITLE"}, func(h hit) []string {
+				return []string{h.Identifier, truncate(h.Title, 90)}
+			})
+		}),
 	}
 	cmd.Flags().IntVarP(&limit, "limit", "l", 0, "most results (default: Plane's, 10)")
 	return cmd
@@ -607,7 +617,7 @@ blocked_by ENG-1. Plane Community Edition's API cannot remove a relation;
 use the web app.`,
 		Example: `  planectl issue relate ENG-1 blocking ENG-2 ENG-3`,
 		Args:    cobra.MinimumNArgs(3),
-		RunE: func(cmd *cobra.Command, args []string) error {
+		RunE: a.online(func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 			relation := strings.ToLower(args[1])
 			if !slices.Contains(plane.RelationTypes, relation) {
@@ -629,7 +639,7 @@ use the web app.`,
 				return err
 			}
 			return a.printRelations(ctx, is)
-		},
+		}),
 	}
 }
 
@@ -638,13 +648,13 @@ func newIssueRelationsCmd(a *app) *cobra.Command {
 		Use:   "relations ID",
 		Short: "List a work item's relations",
 		Args:  cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
+		RunE: a.online(func(cmd *cobra.Command, args []string) error {
 			is, err := a.getIssue(cmd.Context(), args[0])
 			if err != nil {
 				return err
 			}
 			return a.printRelations(cmd.Context(), is)
-		},
+		}),
 	}
 }
 
@@ -662,7 +672,7 @@ func (a *app) printRelations(ctx context.Context, is plane.Issue) error {
 			name := r.IssueID
 			other, err := a.client.IssueByID(ctx, r.ProjectID, r.IssueID)
 			switch apiErr, ok := errors.AsType[*plane.APIError](err); {
-			case ok && apiErr.Status == http.StatusNotFound:
+			case ok && (apiErr.Status == http.StatusNotFound || apiErr.Status == http.StatusForbidden):
 			case err != nil:
 				return err
 			case other.Project.Obj != nil:

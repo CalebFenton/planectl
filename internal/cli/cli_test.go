@@ -49,13 +49,13 @@ func project(identifier string) map[string]any {
 	return map[string]any{"id": identifier + "-pid", "identifier": identifier, "name": identifier, "archived_at": nil}
 }
 
-// fakePlane answers the v1 endpoints the tests use, from fixtures.
 type fakePlane struct {
 	mu       sync.Mutex
 	projects []map[string]any
 	items    []map[string]any
 	labels   []map[string]any
 	patches  []map[string]any
+	writes   []string // method and path of every request that is not a GET
 }
 
 func page(results any) map[string]any {
@@ -65,6 +65,13 @@ func page(results any) map[string]any {
 func (f *fakePlane) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if r.Method != http.MethodGet {
+		f.writes = append(f.writes, r.Method+" "+r.URL.Path)
+	}
+	if !strings.HasSuffix(r.URL.Path, "/") {
+		http.Redirect(w, r, r.URL.Path+"/", http.StatusMovedPermanently)
+		return
+	}
 	parts := strings.Split(strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/v1/workspaces/ws/"), "/"), "/")
 	var out any
 	switch {
@@ -72,6 +79,8 @@ func (f *fakePlane) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		out = page(f.projects)
 	case r.Method == http.MethodGet && len(parts) == 3 && parts[2] == "labels":
 		out = page(f.labels)
+	case r.Method == http.MethodGet && len(parts) == 3 && parts[2] == "cycles":
+		out = page([]any{})
 	case r.Method == http.MethodGet && len(parts) == 3 && parts[2] == "work-items":
 		var items []map[string]any
 		for _, it := range f.items {
@@ -79,7 +88,7 @@ func (f *fakePlane) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				items = append(items, it)
 			}
 		}
-		// Plane's default order, which every test here asks for.
+		// Newest first: the fake ignores order_by.
 		slices.SortFunc(items, func(a, b map[string]any) int {
 			return strings.Compare(b["created_at"].(string), a["created_at"].(string))
 		})
@@ -115,8 +124,8 @@ func (f *fakePlane) find(match func(map[string]any) bool) any {
 	return nil
 }
 
-// run executes planectl against the fake srv and returns what it printed.
-// The URL's trailing slash is the form people paste.
+// run executes planectl against srv, given with the trailing slash people
+// paste, and returns what it printed.
 func run(t *testing.T, srv *httptest.Server, args ...string) (string, error) {
 	t.Helper()
 	return runAgainst(t, srv.URL+"/", "k", "ws", args...)
@@ -180,8 +189,6 @@ func TestIssueGetShowsNamesAndMarkdown(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &v); err != nil {
 		t.Fatal(err)
 	}
-	// The fixture is DEV-2, a child of DEV-1, labelled bug, assigned to
-	// caleb, with "<p>Hello <strong>world</strong></p>" as its description.
 	if v.Identifier != "DEV-2" || v.Parent != "DEV-1" || v.State.Name != "Backlog" ||
 		!slices.Equal(v.Labels, []string{"bug"}) || len(v.Assignees) != 1 || v.Assignees[0].Email != "caleb@example.com" ||
 		v.Description != "Hello **world**" || v.URL != srv.URL+"/ws/browse/DEV-2/" {
@@ -219,6 +226,45 @@ func TestIssueUpdateSendsOnlyTheChangesAsked(t *testing.T) {
 	}
 }
 
+func TestNothingIsWrittenWhenANameDoesNotResolve(t *testing.T) {
+	dev := project("DEV")
+	f := &fakePlane{projects: []map[string]any{dev}}
+	f.items = append(f.items, workItem(t, dev, 2, time.Now()))
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	for _, args := range [][]string{
+		{"issue", "create", "-P", "DEV", "-t", "new", "--cycle", "Typo"},
+		{"issue", "update", "DEV-2", "-t", "renamed", "--cycle", "Typo"},
+		{"issue", "update", "DEV-2", "-t", "renamed", "--description-file", ""},
+	} {
+		if _, err := run(t, srv, args...); err == nil {
+			t.Errorf("%v succeeded, want an error", args)
+		}
+	}
+	if len(f.writes) > 0 {
+		t.Fatalf("sent %v; a command that fails on its arguments must change nothing", f.writes)
+	}
+}
+
+func TestUnknownSubcommandFails(t *testing.T) {
+	for _, args := range [][]string{{"issue", "delete", "DEV-1"}, {"label", "rm", "bug"}} {
+		if _, err := runAgainst(t, "", "", "", args...); err == nil || !strings.Contains(err.Error(), "unknown command") {
+			t.Errorf("%v: err = %v, want unknown command", args, err)
+		}
+	}
+}
+
+func TestOfflineCommandsWorkUnconfigured(t *testing.T) {
+	for _, args := range [][]string{{"help"}, {"issue", "--help"}, {"completion", "bash"}, {"auth", "logout"}} {
+		if _, err := runAgainst(t, "", "", "", args...); err != nil {
+			t.Errorf("%v: %v", args, err)
+		}
+	}
+	if _, err := runAgainst(t, "", "", "", "issue", "list"); err == nil || !strings.Contains(err.Error(), "not configured") {
+		t.Errorf("issue list unconfigured: err = %v, want not configured", err)
+	}
+}
+
 func TestEmptyListsPrintEmptyArrays(t *testing.T) {
 	srv := httptest.NewServer(&fakePlane{projects: []map[string]any{project("DEV")}})
 	defer srv.Close()
@@ -249,11 +295,13 @@ func TestIssueFilter(t *testing.T) {
 		{"default hides completed", issueFilter{}, false, true},
 		{"include completed", issueFilter{includeCompleted: true}, true, true},
 		{"state name shows completed", issueFilter{states: []string{"done"}}, true, false},
+		{"state id", issueFilter{states: []string{"s"}}, true, true},
 		{"state group", issueFilter{groups: []string{"started"}}, false, true},
 		{"priority", issueFilter{includeCompleted: true, priority: "high"}, true, false},
 		{"assignee", issueFilter{includeCompleted: true, assigneeID: "u1"}, false, true},
 		{"unassigned", issueFilter{includeCompleted: true, unassigned: true}, true, false},
 		{"labels are all required", issueFilter{labels: []string{"bug", "ui"}}, false, true},
+		{"label id", issueFilter{labels: []string{"l2"}}, false, true},
 		{"missing label", issueFilter{labels: []string{"bug", "api"}}, false, false},
 	}
 	for _, c := range cases {

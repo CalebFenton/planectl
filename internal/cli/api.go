@@ -11,7 +11,6 @@ import (
 )
 
 func newAPICmd(a *app) *cobra.Command {
-	var data, dataFile string
 	cmd := &cobra.Command{
 		Use:   "api METHOD PATH",
 		Short: "Call any REST API v1 endpoint",
@@ -22,14 +21,15 @@ command covers; the endpoints are listed at /api/v1/schema/swagger-ui/.`,
   planectl api PATCH workspaces/:workspace/projects/$ID/ --data '{"cycle_view": true}'
   jq -n --arg n "$NAME" '{name: $n}' | planectl api POST workspaces/:workspace/projects/$ID/labels/ --data-file -`,
 		Args: cobra.ExactArgs(2),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			u, err := url.Parse(strings.ReplaceAll(args[1], ":workspace", url.PathEscape(a.client.Workspace)))
+		RunE: a.online(func(cmd *cobra.Command, args []string) error {
+			path := strings.TrimLeft(strings.ReplaceAll(args[1], ":workspace", url.PathEscape(a.client.Workspace)), "/")
+			u, err := url.Parse(path)
 			if err != nil {
 				return err
 			}
 			var body any
-			if data != "" || dataFile != "" {
-				text, err := a.readText(data, dataFile)
+			if cmd.Flags().Changed("data") || cmd.Flags().Changed("data-file") {
+				text, err := a.readText(cmd, "data")
 				if err != nil {
 					return err
 				}
@@ -38,7 +38,7 @@ command covers; the endpoints are listed at /api/v1/schema/swagger-ui/.`,
 				}
 				body = json.RawMessage(text)
 			}
-			resp, err := a.client.Raw(cmd.Context(), strings.ToUpper(args[0]), u.Path, u.Query(), body)
+			resp, err := a.client.Raw(cmd.Context(), strings.ToUpper(args[0]), u.EscapedPath(), u.Query(), body)
 			if err != nil || len(resp) == 0 {
 				return err
 			}
@@ -48,10 +48,10 @@ command covers; the endpoints are listed at /api/v1/schema/swagger-ui/.`,
 			}
 			_, err = a.out.Write(append(resp, '\n'))
 			return err
-		},
+		}),
 	}
-	cmd.Flags().StringVarP(&data, "data", "d", "", "JSON request body")
-	cmd.Flags().StringVar(&dataFile, "data-file", "", "read the JSON request body from this file (- for stdin)")
+	cmd.Flags().StringP("data", "d", "", "JSON request body")
+	cmd.Flags().String("data-file", "", "read the JSON request body from this file (- for stdin)")
 	cmd.MarkFlagsMutuallyExclusive("data", "data-file")
 	return cmd
 }

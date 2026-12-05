@@ -4,8 +4,8 @@ A command line client for a self-hosted [Plane](https://plane.so) workspace, bui
 
 - Work items are named `PROJECT-NUMBER`, such as `ENG-12`.
 - Descriptions and comments are Markdown in and Markdown out. Plane stores HTML; planectl converts both ways. Task lists and tables come out in the shape Plane's editor reads. Mentions, images and embeds stay as their raw `<…-component>` HTML, so a description read, edited and written back keeps them. Other HTML in Markdown you write shows as text.
-- Every command prints a table by default and JSON with `--json` (`-j`).
-- Names work wherever an id would: project identifiers, state, label, cycle and module names, member emails, display names and `me`.
+- Every command prints text for people by default and JSON with `--json` (`-j`); `api` prints Plane's response as is.
+- Names work wherever an id would: project identifiers, state, label, cycle and module names, member emails, display names and `me`. When a name matches more than one, the error lists their ids.
 
 ## Install
 
@@ -102,6 +102,8 @@ These come from the API, not from planectl:
 - A relation cannot be removed through v1; use the web app.
 - A work item read does not say which cycle or modules hold it; `cycle issues` and `module issues` answer that from the other side.
 - Pages, intake, the v2 API and OAuth apps are Commercial Edition features.
+
+One limit is planectl's: Markdown tables have no line breaks inside a cell, so a table whose cells hold more than one paragraph or line comes out as plain paragraphs.
 
 ## Development
 

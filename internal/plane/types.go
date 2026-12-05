@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-// User is a workspace member.
+// User is a Plane user.
 type User struct {
 	ID          string `json:"id"`
 	Email       string `json:"email"`
@@ -62,31 +62,29 @@ type Module struct {
 
 // IssueRef is how Plane expands a work item's parent.
 type IssueRef struct {
-	ID         string `json:"id"`
-	SequenceID int    `json:"sequence_id"`
-	ProjectID  string `json:"project_id"`
+	SequenceID int `json:"sequence_id"`
 }
 
-// Issue is a work item, read with the fields in issueExpand expanded.
+// Issue is a work item.
 type Issue struct {
-	ID              string                `json:"id"`
-	Name            string                `json:"name"`
-	DescriptionHTML string                `json:"description_html"`
-	Priority        string                `json:"priority"`
-	SequenceID      int                   `json:"sequence_id"`
-	Project         Expandable[Project]   `json:"project"`
-	State           Expandable[State]     `json:"state"`
-	Parent          *Expandable[IssueRef] `json:"parent"`
-	Assignees       []Expandable[User]    `json:"assignees"`
-	Labels          []Expandable[Label]   `json:"labels"`
-	StartDate       string                `json:"start_date"`
-	TargetDate      string                `json:"target_date"`
-	CreatedAt       time.Time             `json:"created_at"`
-	UpdatedAt       time.Time             `json:"updated_at"`
-	CompletedAt     *time.Time            `json:"completed_at"`
+	ID              string               `json:"id"`
+	Name            string               `json:"name"`
+	DescriptionHTML string               `json:"description_html"`
+	Priority        string               `json:"priority"`
+	SequenceID      int                  `json:"sequence_id"`
+	Project         Expandable[Project]  `json:"project"`
+	State           Expandable[State]    `json:"state"`
+	Parent          Expandable[IssueRef] `json:"parent"`
+	Assignees       []Expandable[User]   `json:"assignees"`
+	Labels          []Expandable[Label]  `json:"labels"`
+	StartDate       string               `json:"start_date"`  // YYYY-MM-DD
+	TargetDate      string               `json:"target_date"` // YYYY-MM-DD
+	CreatedAt       time.Time            `json:"created_at"`
+	UpdatedAt       time.Time            `json:"updated_at"`
+	CompletedAt     *time.Time           `json:"completed_at"`
 }
 
-// Comment is a comment on a work item, read with its actor expanded.
+// Comment is a comment on a work item.
 type Comment struct {
 	ID          string           `json:"id"`
 	CommentHTML string           `json:"comment_html"`
@@ -109,7 +107,8 @@ type Expandable[T any] struct {
 	Obj *T // nil unless expanded
 }
 
-// UnmarshalJSON accepts an id string or an object with an "id" field.
+// UnmarshalJSON accepts null, an id string, or an object with an "id"
+// field.
 func (e *Expandable[T]) UnmarshalJSON(b []byte) error {
 	if string(b) == "null" {
 		return nil
@@ -125,4 +124,10 @@ func (e *Expandable[T]) UnmarshalJSON(b []byte) error {
 	}
 	e.ID, e.Obj = withID.ID, new(T)
 	return json.Unmarshal(b, e.Obj)
+}
+
+// RelationRef points at the other work item of a relation.
+type RelationRef struct {
+	ProjectID string `json:"project_id"`
+	IssueID   string `json:"issue_id"`
 }

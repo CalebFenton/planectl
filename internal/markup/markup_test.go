@@ -63,7 +63,6 @@ func TestToHTMLKeepsAngleBracketText(t *testing.T) {
 }
 
 func TestToHTMLBlankIsPlanesEmptyValue(t *testing.T) {
-	// Plane rejects "" for description_html; "<p></p>" is its empty value.
 	for _, in := range []string{"", "  \n"} {
 		if got, err := ToHTML(in); err != nil || got != "<p></p>" {
 			t.Errorf("ToHTML(%q) = %q, %v", in, got, err)
@@ -75,17 +74,55 @@ func TestToHTMLBlankIsPlanesEmptyValue(t *testing.T) {
 }
 
 func TestToMarkdownReadsTipTapTaskItems(t *testing.T) {
-	// The shape Plane's editor saves after a person edits a task list.
-	in := `<ul data-type="taskList">` +
-		`<li data-checked="true" data-type="taskItem"><label><input type="checkbox" checked="checked"><span></span></label><div><p>done</p></div></li>` +
-		`<li data-checked="false" data-type="taskItem"><label><input type="checkbox"><span></span></label><div><p>open</p></div></li>` +
-		`</ul>`
-	got, err := ToMarkdown(in)
+	cases := map[string]struct{ in, want string }{
+		// The shape Plane's editor saves after a person edits a task list.
+		"saved by the editor": {
+			`<ul data-type="taskList">` +
+				`<li data-checked="true" data-type="taskItem"><label><input type="checkbox" checked="checked"><span></span></label><div><p>done</p></div></li>` +
+				`<li data-checked="false" data-type="taskItem"><label><input type="checkbox"><span></span></label><div><p>open</p></div></li>` +
+				`</ul>`,
+			"- [x] done\n- [ ] open",
+		},
+		"whitespace around the paragraph": {
+			`<ul data-type="taskList"><li data-type="taskItem" data-checked="true">` +
+				`<label><input type="checkbox" checked><span></span></label><div>` + "\n<p>done</p>\n" + `</div></li></ul>`,
+			"- [x] done",
+		},
+		"a task list next to a plain list": {
+			`<ul data-type="taskList"><li data-type="taskItem" data-checked="true"><p>a</p></li></ul><ul><li><p>b</p></li></ul>`,
+			"- [x] a\n\n- b",
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			got, err := ToMarkdown(tc.in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != tc.want {
+				t.Errorf("got\n%q\nwant\n%q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestToHTMLEmptyTaskItemHoldsAParagraph(t *testing.T) {
+	got, err := ToHTML("- [ ]\n- [x] done\n")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := "- [x] done\n- [ ] open"; got != want {
-		t.Errorf("got\n%q\nwant\n%q", got, want)
+	if want := `<li data-type="taskItem" data-checked="false"><p></p></li>`; !strings.Contains(got, want) {
+		t.Errorf("got\n%s\nwant it to contain\n%s", got, want)
+	}
+}
+
+func TestToHTMLKeepsAComponentTagSpanningLines(t *testing.T) {
+	got, err := ToHTML("ping <mention-component\n  entity_identifier=\"u1\"></mention-component> please")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(got, "&lt;") || !strings.HasSuffix(got, `entity_identifier="u1"></mention-component> please</p>`) {
+		t.Errorf("got\n%s", got)
 	}
 }
 
@@ -105,8 +142,6 @@ func TestToMarkdownReadsTipTapTables(t *testing.T) {
 }
 
 func TestComponentsSurviveARoundTrip(t *testing.T) {
-	// An agent reads a description, edits it and writes it back; Plane's
-	// mention and image components must come back unchanged.
 	mention := `<mention-component entity_identifier="u1" entity_name="user_mention"></mention-component>`
 	image := `<image-component src="asset-1" width="35%"></image-component>`
 	in := "<p>ping " + mention + " please</p>" + image
@@ -118,24 +153,24 @@ func TestComponentsSurviveARoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, part := range []string{"<p>ping " + mention + " please</p>", image} {
-		if !strings.Contains(back, part) {
-			t.Errorf("lost %s\nmarkdown: %q\nhtml: %s", part, md, back)
-		}
+	if want := "<p>ping " + mention + " please</p>\n" + image; back != want {
+		t.Errorf("got\n%s\nwant\n%s\nmarkdown: %q", back, want, md)
 	}
 }
 
 func TestRoundTrip(t *testing.T) {
-	cases := []string{
-		"## Plan\n\nSome **bold**, *em*, `code` and ~~struck~~ text with a [link](https://example.com).",
-		"- [ ] step one\n- [x] step two",
-		"1. first\n2. second\n\n> quoted",
-		"| a | b |\n|---|---|\n| 1 | 2 |",
-		"```go\nfmt.Println(\"hi\")\n```",
-		"Return `Vec<String>`.",
+	cases := map[string]string{
+		"inline":                 "## Plan\n\nSome **bold**, *em*, `code` and ~~struck~~ text with a [link](https://example.com).",
+		"task list":              "- [ ] step one\n- [x] step two",
+		"mixed list":             "- plain\n- [x] task",
+		"ordered list and quote": "1. first\n2. second\n\n> quoted",
+		"table":                  "| a | b |\n|---|---|\n| 1 | 2 |",
+		"code block":             "```go\nfmt.Println(\"hi\")\n```",
+		"code span":              "Return `Vec<String>`.",
+		"private-use characters": "a \ue0000\ue001 b",
 	}
-	for _, in := range cases {
-		t.Run(in, func(t *testing.T) {
+	for name, in := range cases {
+		t.Run(name, func(t *testing.T) {
 			h, err := ToHTML(in)
 			if err != nil {
 				t.Fatal(err)

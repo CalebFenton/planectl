@@ -30,7 +30,6 @@ func testClient(h http.HandlerFunc) *Client {
 	return c
 }
 
-// threePages serves ids 1-5 over three cursor pages, as Plane does.
 func threePages(requests *int) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		*requests++
@@ -141,10 +140,14 @@ func TestGivesUpOnRateLimitAfterMaxRetries(t *testing.T) {
 			calls++
 			w.WriteHeader(http.StatusTooManyRequests)
 		})
+		start := time.Now()
 		_, err := c.Me(context.Background())
 		apiErr, ok := errors.AsType[*APIError](err)
 		if !ok || apiErr.Status != http.StatusTooManyRequests || calls != maxRetries+1 {
 			t.Fatalf("err = %v after %d calls, want HTTP 429 after %d", err, calls, maxRetries+1)
+		}
+		if waited, want := time.Since(start), (1+2+4+8+16)*time.Second; waited != want {
+			t.Fatalf("waited %v, want %v of exponential backoff", waited, want)
 		}
 	})
 }
@@ -166,8 +169,6 @@ func TestCancelStopsARateLimitWait(t *testing.T) {
 }
 
 func TestDoesNotFollowRedirects(t *testing.T) {
-	// Following Plane's 301 for a missing slash would resend a DELETE as a
-	// GET and report success.
 	var seen []string
 	c := testClient(func(w http.ResponseWriter, r *http.Request) {
 		seen = append(seen, r.Method+" "+r.URL.Path)
@@ -175,20 +176,19 @@ func TestDoesNotFollowRedirects(t *testing.T) {
 	})
 	_, err := c.Raw(context.Background(), http.MethodDelete, "workspaces/ws/projects/p", nil, nil)
 	apiErr, ok := errors.AsType[*APIError](err)
-	if !ok || apiErr.Status != http.StatusMovedPermanently || len(seen) != 1 {
-		t.Fatalf("err = %v, requests %v; want one DELETE answered with an HTTP 301 error", err, seen)
+	if !ok || apiErr.Status != http.StatusMovedPermanently || len(seen) != 1 || !strings.HasSuffix(err.Error(), "; API paths end with /") {
+		t.Fatalf("err = %v, requests %v; want one DELETE answered with an HTTP 301 error naming the slash", err, seen)
 	}
 }
 
 func TestErrorBodyIsCutOnACharacterBoundary(t *testing.T) {
 	err := &APIError{Method: "GET", Path: "x/", Status: 500, Body: strings.Repeat("a", 499) + "é"}
-	if msg := err.Error(); !utf8.ValidString(msg) {
-		t.Fatalf("message is not valid UTF-8: %q", msg[len(msg)-8:])
+	if msg := err.Error(); !utf8.ValidString(msg) || !strings.HasSuffix(msg, "a…") {
+		t.Fatalf("message is not cut to valid UTF-8: %q", msg[len(msg)-8:])
 	}
 }
 
 func TestCommentsAreOldestFirst(t *testing.T) {
-	// Plane returns comments newest first and ignores order_by.
 	c := testClient(func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `{"results":[
 			{"id":"c3","created_at":"2026-12-05T13:42:20Z","actor":{"id":"u","display_name":"caleb"}},
@@ -241,7 +241,7 @@ func TestExpandableDecodesIDsAndObjects(t *testing.T) {
 	if is.Assignees[0].ID != "u1" || is.Assignees[1].ID != "u2" || is.Assignees[1].Obj.Email != "a@b" {
 		t.Errorf("assignees = %+v", is.Assignees)
 	}
-	if is.Parent != nil {
-		t.Errorf("parent = %+v, want nil", is.Parent)
+	if is.Parent.ID != "" || is.Parent.Obj != nil {
+		t.Errorf("parent = %+v, want empty", is.Parent)
 	}
 }

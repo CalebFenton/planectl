@@ -75,10 +75,10 @@ func (c *Client) Modules(ctx context.Context, projectID string) ([]Module, error
 	return collect(all[Module](ctx, c, c.projectPath(projectID, "modules/"), nil))
 }
 
-// AddToCycle adds work items to a cycle; a work item is in one cycle at most.
-func (c *Client) AddToCycle(ctx context.Context, projectID, cycleID string, issueIDs ...string) error {
+// AddToCycle adds a work item to a cycle; a work item is in one cycle at most.
+func (c *Client) AddToCycle(ctx context.Context, projectID, cycleID, issueID string) error {
 	return c.do(ctx, http.MethodPost, c.projectPath(projectID, "cycles/"+cycleID+"/cycle-issues/"), nil,
-		map[string][]string{"issues": issueIDs}, nil)
+		map[string][]string{"issues": {issueID}}, nil)
 }
 
 // RemoveFromCycle takes a work item out of a cycle.
@@ -86,10 +86,10 @@ func (c *Client) RemoveFromCycle(ctx context.Context, projectID, cycleID, issueI
 	return c.do(ctx, http.MethodDelete, c.projectPath(projectID, "cycles/"+cycleID+"/cycle-issues/"+issueID+"/"), nil, nil, nil)
 }
 
-// AddToModule adds work items to a module.
-func (c *Client) AddToModule(ctx context.Context, projectID, moduleID string, issueIDs ...string) error {
+// AddToModule adds a work item to a module.
+func (c *Client) AddToModule(ctx context.Context, projectID, moduleID, issueID string) error {
 	return c.do(ctx, http.MethodPost, c.projectPath(projectID, "modules/"+moduleID+"/module-issues/"), nil,
-		map[string][]string{"issues": issueIDs}, nil)
+		map[string][]string{"issues": {issueID}}, nil)
 }
 
 // RemoveFromModule takes a work item out of a module.
@@ -109,8 +109,8 @@ func (c *Client) ModuleIssues(ctx context.Context, projectID, moduleID string) (
 	return collect(all[Issue](ctx, c, c.projectPath(projectID, "modules/"+moduleID+"/module-issues/"), q))
 }
 
-// Issues yields a project's work items in orderBy order (Plane's default
-// is -created_at), fetching pages as the caller reads.
+// Issues yields a project's work items in orderBy order, fetching pages as
+// the caller reads.
 func (c *Client) Issues(ctx context.Context, projectID, orderBy string) iter.Seq2[Issue, error] {
 	q := url.Values{"expand": {issueExpand}, "order_by": {orderBy}}
 	return all[Issue](ctx, c, c.projectPath(projectID, "work-items/"), q)
@@ -185,7 +185,7 @@ func (c *Client) Comments(ctx context.Context, projectID, issueID string) ([]Com
 func (c *Client) CreateComment(ctx context.Context, projectID, issueID, html string) (Comment, error) {
 	var cm Comment
 	err := c.do(ctx, http.MethodPost, c.projectPath(projectID, "work-items/"+issueID+"/comments/"),
-		url.Values{"expand": {"actor"}}, map[string]string{"comment_html": html}, &cm)
+		nil, map[string]string{"comment_html": html}, &cm)
 	return cm, err
 }
 
@@ -209,12 +209,6 @@ func (c *Client) Search(ctx context.Context, query string, limit int) ([]SearchH
 var RelationTypes = []string{
 	"blocking", "blocked_by", "duplicate", "relates_to",
 	"start_before", "start_after", "finish_before", "finish_after",
-}
-
-// RelationRef points at the other work item of a relation.
-type RelationRef struct {
-	ProjectID string `json:"project_id"`
-	IssueID   string `json:"issue_id"`
 }
 
 // Relations returns a work item's relations by type.
