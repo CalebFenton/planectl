@@ -1,0 +1,27 @@
+# Release archives for install.sh and install.ps1, built by
+# .github/workflows/release.yml when a v* tag is pushed. Archive names carry
+# no version, so the installers can fetch releases/latest/download/<name>.
+# Try it locally: mise exec -- goreleaser release --snapshot --clean
+version: 2
+
+builds:
+  - env: [CGO_ENABLED=0]
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags: [-s -w]
+
+archives:
+  - name_template: "{{ .ProjectName }}_{{ .Os }}_{{ .Arch }}"
+    formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    files: [README.md, LICENSE, skills/planectl/SKILL.md]
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  use: git
+  sort: asc

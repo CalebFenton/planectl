@@ -7,8 +7,11 @@ Go command line client for Plane's REST API v1 (Plane Community Edition). See RE
 - Set up a clone: `mise install && prek install`
 - Run one check: `prek run <hook-id> --files <path>` (hook ids are in `.pre-commit-config.yaml`), or `mise exec -- go test ./internal/markup/`
 - Run every check: `prek run --all-files`, then `prek run --stage pre-push --all-files`
+- Build the release archives locally: `mise exec -- goreleaser release --snapshot --clean`
 
-There is no CI; the hooks are the only gate.
+CI (`.github/workflows/ci.yml`) runs both hook stages again and the tests on macOS and Windows. A `v*` tag publishes a release and test-installs it with `install.sh` and `install.ps1` (`release.yml`).
+
+This repository is public. The `private-text` hook (`scripts/check-private`) needs `~/.config/private-patterns`, which may be empty; never commit the owner's hostnames, addresses, names or paths. Examples use `plane.example.com` and the workspace `acme`.
 
 ## Layout
 

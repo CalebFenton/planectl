@@ -1,6 +1,6 @@
 # Checks, run by prek: `mise install && prek install` once per clone sets up
-# both stages; `prek run --all-files` checks the whole tree. This repository
-# has no CI, so these hooks are its only gate.
+# both stages; `prek run --all-files` checks the whole tree. CI
+# (.github/workflows/ci.yml) runs both stages again over every file.
 default_stages: [pre-commit]
 default_install_hook_types: [pre-commit, pre-push]
 
@@ -38,6 +38,34 @@ repos:
         name: Secret scan
         entry: betterleaks git --pre-commit --redact --staged --verbose --config .betterleaks.toml
         pass_filenames: false
+
+  # This repository is public. scripts/check-private says where the owner's
+  # own patterns live; they stay out of the repository.
+  - repo: local
+    hooks:
+      - id: private-text
+        name: Identifying text (scripts/check-private)
+        entry: scripts/check-private
+        language: script
+        types: [text]
+
+      # shellcheck comes from .mise.toml, because actionlint calls it too.
+      - id: shellcheck
+        name: shellcheck
+        entry: mise exec -- shellcheck
+        language: system
+        types: [shell]
+
+  - repo: https://github.com/rhysd/actionlint
+    rev: v1.7.12
+    hooks:
+      - id: actionlint
+
+  - repo: https://github.com/zizmorcore/zizmor-pre-commit
+    rev: v1.33.1
+    hooks:
+      - id: zizmor
+        args: ["--offline"]
 
   - repo: https://github.com/crate-ci/typos
     rev: v1.52.2

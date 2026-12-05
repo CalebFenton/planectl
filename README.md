@@ -7,13 +7,41 @@ A command line client for a self-hosted [Plane](https://plane.so) workspace, bui
 - Every command prints text for people by default and JSON with `--json` (`-j`); `api` prints Plane's response as is. A failed command exits with a code that says what kind of failure it was.
 - Names work wherever an id would: project identifiers, state, label, cycle and module names, member emails, display names and `me`. When a name matches nothing, the error lists the names there are; when it matches more than one, the error lists their ids.
 
-Agents: [skills/planectl/SKILL.md](skills/planectl/SKILL.md) is a short guide to install as a skill.
-
 ## Install
 
+**macOS and Linux:**
+
 ```sh
-mise install        # Go and the linters, versions from .mise.toml
-go install .        # puts planectl in $(go env GOPATH)/bin
+curl -fsSL https://raw.githubusercontent.com/CalebFenton/planectl/master/install.sh | sh
+```
+
+It installs the latest release for your OS and CPU (amd64 or arm64) to `~/.local/bin/planectl`, after it checks the download against the release's SHA-256 checksums. If `~/.local/bin` is not on your `PATH`, it prints the line to add.
+
+**Windows**, in PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/CalebFenton/planectl/master/install.ps1 | iex
+```
+
+It installs to `%LOCALAPPDATA%\Programs\planectl` and adds that folder to your user `PATH`. It needs no administrator rights, and the window you ran it in finds `planectl` right away.
+
+Both scripts take two environment variables: `PLANECTL_VERSION` picks a release, such as `v0.1.0`, and `PLANECTL_INSTALL_DIR` picks the folder. Run the same command again to upgrade.
+
+**With Go** 1.26 or later:
+
+```sh
+go install github.com/CalebFenton/planectl@latest
+```
+
+You can also download an archive from [Releases](https://github.com/CalebFenton/planectl/releases) and put `planectl` on your `PATH` yourself.
+
+### For coding agents
+
+[skills/planectl/SKILL.md](skills/planectl/SKILL.md) is a short guide to planectl for agents. Every release archive includes it too. Put it in your agent's skills folder, for example:
+
+```sh
+mkdir -p ~/.claude/skills/planectl
+curl -fsSL https://raw.githubusercontent.com/CalebFenton/planectl/master/skills/planectl/SKILL.md -o ~/.claude/skills/planectl/SKILL.md
 ```
 
 ## Log in
@@ -24,7 +52,7 @@ planectl auth login https://plane.example.com/acme
 
 Paste the address of any page of the workspace: planectl keeps its origin and takes the workspace from the first part of the path. `--url` and `--workspace` give them apart. Before it asks for the API key, planectl prints where to create one: `<origin>/settings/profile/api-tokens/`.
 
-planectl prompts for the key without echo, or reads it from stdin, or, when stdin is empty, takes `PLANE_API_KEY`. It never takes the key as an argument. It checks the key and the workspace, then saves all three with mode 600 to `planectl/config.json` in the OS config directory (`~/.config` on Linux). `PLANE_URL`, `PLANE_API_KEY` and `PLANE_WORKSPACE` override the saved values; `PLANECTL_CONFIG` moves the file. `--workspace` on any command picks another workspace.
+planectl prompts for the key without echo, or reads it from stdin, or, when stdin is empty, takes `PLANE_API_KEY`. It never takes the key as an argument. It checks the key and the workspace, then saves all three with mode 600 to `planectl/config.json` in the OS config directory: `~/.config` on Linux, `~/Library/Application Support` on macOS, `%AppData%` on Windows. `PLANE_URL`, `PLANE_API_KEY` and `PLANE_WORKSPACE` override the saved values; `PLANECTL_CONFIG` moves the file. `--workspace` on any command picks another workspace.
 
 ## Commands
 
@@ -151,4 +179,8 @@ One limit is planectl's: Markdown tables have no line breaks inside a cell, so a
 
 ## Development
 
-See [AGENTS.md](AGENTS.md).
+See [AGENTS.md](AGENTS.md) for setup and checks. To release, push a tag such as `v0.2.0` on `master`: the release workflow builds the archives with GoReleaser, publishes them, then installs the release with both scripts on Linux, macOS and Windows.
+
+## License
+
+Public domain: see [LICENSE](LICENSE).
