@@ -194,30 +194,45 @@ func (planeRenderer) RegisterFuncs(r renderer.NodeRendererFuncRegisterer) {
 		if b.HasClosure() {
 			block = append(block, b.ClosureLine.Value(src)...)
 		}
-		if componentTag.Match(bytes.TrimLeft(block, " ")) {
+		trimmed := bytes.TrimLeft(block, " ")
+		if isBlockComponent(trimmed) {
 			_, _ = w.Write(block)
-		} else {
-			_, _ = w.WriteString("<p>")
-			_, _ = w.Write(util.EscapeHTML(bytes.TrimRight(block, "\r\n")))
-			_, _ = w.WriteString("</p>\n")
+			return ast.WalkContinue, nil
 		}
+		body := bytes.TrimRight(block, "\r\n")
+		if !componentTag.Match(trimmed) {
+			body = util.EscapeHTML(body)
+		}
+		_, _ = w.WriteString("<p>")
+		_, _ = w.Write(body)
+		_, _ = w.WriteString("</p>\n")
 		return ast.WalkContinue, nil
 	})
 }
 
+func isBlockComponent(tag []byte) bool {
+	return componentTag.Match(tag) &&
+		!bytes.HasPrefix(tag, []byte("<"+inlineComponent)) &&
+		!bytes.HasPrefix(tag, []byte("</"+inlineComponent))
+}
+
 func holdsOnlyBlockComponent(p ast.Node, src []byte) bool {
-	open, ok := p.FirstChild().(*ast.RawHTML)
-	if !ok {
-		return false
+	var first, last []byte
+	for c := p.FirstChild(); c != nil; c = c.NextSibling() {
+		if t, ok := c.(*ast.Text); ok && t.Segment.Len() == 0 {
+			continue
+		}
+		raw, ok := c.(*ast.RawHTML)
+		if !ok || !isBlockComponent(raw.Segments.Value(src)) {
+			return false
+		}
+		if first == nil {
+			first = raw.Segments.Value(src)
+		}
+		last = raw.Segments.Value(src)
 	}
-	closing, ok := open.NextSibling().(*ast.RawHTML)
-	if !ok || closing.NextSibling() != nil {
-		return false
-	}
-	openTag, closeTag := open.Segments.Value(src), closing.Segments.Value(src)
-	return componentTag.Match(openTag) && !bytes.HasPrefix(openTag, []byte("</")) &&
-		!bytes.HasPrefix(openTag, []byte("<"+inlineComponent)) &&
-		componentTag.Match(closeTag) && bytes.HasPrefix(closeTag, []byte("</"))
+	return first != nil && !bytes.HasPrefix(first, []byte("</")) &&
+		(bytes.HasPrefix(last, []byte("</")) || bytes.HasSuffix(bytes.TrimSpace(last), []byte("/>")))
 }
 
 // ToMarkdown converts Plane's HTML to Markdown. Plane's empty value
@@ -293,17 +308,28 @@ var toMarkdown = func() *converter.Converter {
 		if v, _ := attr(n, "data-type"); v != "taskItem" {
 			return converter.RenderTryNext
 		}
+		stubs := converter.GetState[map[*xhtml.Node]*xhtml.Node](ctx, componentsKey)
 		var content bytes.Buffer
 		var first *xhtml.Node
-		for c := range n.ChildNodes() {
-			if c.DataAtom == atom.Label || c.DataAtom == atom.Input {
-				continue
+		var render func(*xhtml.Node)
+		render = func(parent *xhtml.Node) {
+			for c := range parent.ChildNodes() {
+				switch {
+				case c.DataAtom == atom.Label || c.DataAtom == atom.Input:
+				case c.DataAtom == atom.Div && stubs[c] == nil:
+					_, _ = content.WriteString("\n\n")
+					render(c)
+					_, _ = content.WriteString("\n\n")
+				default:
+					before := content.Len()
+					ctx.RenderNodes(ctx, &content, c)
+					if first == nil && len(bytes.TrimSpace(content.Bytes()[before:])) > 0 {
+						first = c
+					}
+				}
 			}
-			if first == nil && (c.Type != xhtml.TextNode || strings.TrimSpace(c.Data) != "") {
-				first = c
-			}
-			ctx.RenderNodes(ctx, &content, c)
 		}
+		render(n)
 		// TipTap reads data-checked="" as checked, like a boolean attribute.
 		if v, ok := attr(n, "data-checked"); ok && (v == "true" || v == "") {
 			_, _ = w.WriteString("[x]")
@@ -311,10 +337,12 @@ var toMarkdown = func() *converter.Converter {
 			_, _ = w.WriteString("[ ]")
 		}
 		if body := bytes.TrimSpace(content.Bytes()); len(body) > 0 {
-			// A code block cannot share the task marker's line.
-			if startsWithBlock(first) {
+			// A block other than a paragraph cannot share the task marker's line.
+			switch first.DataAtom {
+			case atom.Div, atom.Pre, atom.Ul, atom.Ol, atom.Blockquote, atom.Table, atom.Hr,
+				atom.H1, atom.H2, atom.H3, atom.H4, atom.H5, atom.H6:
 				_, _ = w.WriteString("\n\n")
-			} else {
+			default:
 				_ = w.WriteByte(' ')
 			}
 			_, _ = w.Write(body)
@@ -342,18 +370,6 @@ var toMarkdown = func() *converter.Converter {
 
 	return conv
 }()
-
-// startsWithBlock reports whether n, looking through <div> wrappers, is a
-// block other than a paragraph.
-func startsWithBlock(n *xhtml.Node) bool {
-	for n != nil && n.DataAtom == atom.Div {
-		n = n.FirstChild
-		for n != nil && n.Type == xhtml.TextNode && strings.TrimSpace(n.Data) == "" {
-			n = n.NextSibling
-		}
-	}
-	return n != nil && n.Type == xhtml.ElementNode && n.DataAtom != atom.P
-}
 
 func attr(n *xhtml.Node, key string) (string, bool) {
 	for _, a := range n.Attr {

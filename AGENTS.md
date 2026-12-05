@@ -12,9 +12,11 @@ There is no CI; the hooks are the only gate.
 
 ## Layout
 
-- `internal/plane`: the HTTP client, one method per endpoint. `all` yields cursor pages lazily; 429 responses wait for `Retry-After`; redirects are errors.
+- `internal/plane`: the HTTP client, one method per endpoint. Build paths with `workspacePath` or `projectPath`, which escape each segment. `all` yields cursor pages lazily; 429 responses wait for `Retry-After`; redirects are errors; `HTTPStatus` reads an error's status.
 - `internal/markup`: Markdown ↔ HTML. Plane's editor is TipTap, which reads task lists only as `ul[data-type=taskList] > li[data-type=taskItem][data-checked]` and stores mentions and images as `<…-component>` elements; keep both directions in those shapes.
-- `internal/cli`: cobra commands. `cache` resolves names to ids once per run; `view` turns work items, users and comments into the shapes planectl prints; other objects print as the API returns them.
+- `internal/cli`: cobra commands. `cache` resolves names to ids once per run, and its misses list the names there are; `view` turns work items, users and comments into the shapes planectl prints; other objects print as the API returns them.
+- Exit codes and the `--json` error shape live in `root.go`. Return `usagef` for a bad argument and `notFoundf` for a name that matches nothing; Plane's own errors map by HTTP status. Cobra's own errors (unknown flag, wrong argument count) come before any `RunE` starts and exit 2.
+- `issueGroup` in `workspace.go` is the one table of what differs between cycles and modules; `cycle issues`, `module issues` and the `--cycle`/`--module` flags all go through it.
 
 ## Plane's API
 

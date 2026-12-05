@@ -3,7 +3,6 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
 	"net/url"
 	"strings"
 
@@ -22,23 +21,24 @@ command covers; the endpoints are listed at /api/v1/schema/swagger-ui/.`,
   jq -n --arg n "$NAME" '{name: $n}' | planectl api POST workspaces/:workspace/projects/$ID/labels/ --data-file -`,
 		Args: cobra.ExactArgs(2),
 		RunE: a.online(func(cmd *cobra.Command, args []string) error {
+			if strings.Contains(args[1], "://") {
+				return usagef("path %q is a full URL; give a path under /api/v1/, such as workspaces/:workspace/projects/", args[1])
+			}
 			path := strings.TrimLeft(strings.ReplaceAll(args[1], ":workspace", url.PathEscape(a.client.Workspace)), "/")
-			u, err := url.Parse(path)
+			u, err := url.Parse("/" + path)
 			if err != nil {
-				return err
+				return usage(err)
 			}
 			var body any
-			if cmd.Flags().Changed("data") || cmd.Flags().Changed("data-file") {
-				text, err := a.readText(cmd, "data")
-				if err != nil {
-					return err
-				}
+			if text, ok, err := a.readText(cmd, "data"); err != nil {
+				return err
+			} else if ok {
 				if !json.Valid([]byte(text)) {
-					return errors.New("the request body is not JSON")
+					return usagef("the request body is not JSON")
 				}
 				body = json.RawMessage(text)
 			}
-			resp, err := a.client.Raw(cmd.Context(), strings.ToUpper(args[0]), u.EscapedPath(), u.Query(), body)
+			resp, err := a.client.Raw(cmd.Context(), strings.ToUpper(args[0]), strings.TrimPrefix(u.EscapedPath(), "/"), u.Query(), body)
 			if err != nil || len(resp) == 0 {
 				return err
 			}
@@ -50,8 +50,6 @@ command covers; the endpoints are listed at /api/v1/schema/swagger-ui/.`,
 			return err
 		}),
 	}
-	cmd.Flags().StringP("data", "d", "", "JSON request body")
-	cmd.Flags().String("data-file", "", "read the JSON request body from this file (- for stdin)")
-	cmd.MarkFlagsMutuallyExclusive("data", "data-file")
+	textFlags(cmd, "data", "d", "JSON request body", "JSON request body")
 	return cmd
 }

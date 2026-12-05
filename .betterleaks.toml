@@ -1,2 +1,8 @@
 [extend]
 useDefault = true
+
+[[rules]]
+id = "plane-api-token"
+description = "Plane personal access token"
+regex = '''\b(plane_api_[a-fA-F0-9]{32})\b'''
+keywords = ["plane_api_"]

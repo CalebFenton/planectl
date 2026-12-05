@@ -2,10 +2,12 @@
 
 A command line client for a self-hosted [Plane](https://plane.so) workspace, built for people and coding agents. It speaks Plane's REST API v1, the API that Plane Community Edition serves, and mirrors the command layout of `linctl`.
 
-- Work items are named `PROJECT-NUMBER`, such as `ENG-12`.
+- Work items are named `PROJECT-NUMBER`, such as `ENG-12`, or by the browse URL Plane's web app shows for them.
 - Descriptions and comments are Markdown in and Markdown out. Plane stores HTML; planectl converts both ways. Task lists and tables come out in the shape Plane's editor reads. Mentions, images and embeds stay as their raw `<…-component>` HTML, so a description read, edited and written back keeps them. Other HTML in Markdown you write shows as text.
-- Every command prints text for people by default and JSON with `--json` (`-j`); `api` prints Plane's response as is.
-- Names work wherever an id would: project identifiers, state, label, cycle and module names, member emails, display names and `me`. When a name matches more than one, the error lists their ids.
+- Every command prints text for people by default and JSON with `--json` (`-j`); `api` prints Plane's response as is. A failed command exits with a code that says what kind of failure it was.
+- Names work wherever an id would: project identifiers, state, label, cycle and module names, member emails, display names and `me`. When a name matches nothing, the error lists the names there are; when it matches more than one, the error lists their ids.
+
+Agents: [skills/planectl/SKILL.md](skills/planectl/SKILL.md) is a short guide to install as a skill.
 
 ## Install
 
@@ -16,61 +18,73 @@ go install .        # puts planectl in $(go env GOPATH)/bin
 
 ## Log in
 
-Create a token in Plane under Profile settings → Personal access tokens, then:
-
 ```sh
-planectl auth login --url https://plane.example.com --workspace acme
+planectl auth login https://plane.example.com/acme
 ```
 
-planectl prompts for the token without echo, or reads it from stdin. It never takes the token as an argument. It checks the token and the workspace, then saves all three with mode 600 to `planectl/config.json` in the OS config directory (`~/.config` on Linux). `PLANE_URL`, `PLANE_API_KEY` and `PLANE_WORKSPACE` override the saved values; `PLANECTL_CONFIG` moves the file. `--workspace` on any command picks another workspace.
+Paste the address of any page of the workspace: planectl keeps its origin and takes the workspace from the first part of the path. `--url` and `--workspace` give them apart. Before it asks for the API key, planectl prints where to create one: `<origin>/settings/profile/api-tokens/`.
+
+planectl prompts for the key without echo, or reads it from stdin, or, when stdin is empty, takes `PLANE_API_KEY`. It never takes the key as an argument. It checks the key and the workspace, then saves all three with mode 600 to `planectl/config.json` in the OS config directory (`~/.config` on Linux). `PLANE_URL`, `PLANE_API_KEY` and `PLANE_WORKSPACE` override the saved values; `PLANECTL_CONFIG` moves the file. `--workspace` on any command picks another workspace.
 
 ## Commands
 
 | Command | Does |
 |---|---|
-| `auth login`, `auth status`, `auth logout` | Save, check and delete the connection |
+| `auth login [URL]`, `auth status`, `auth logout` | Save, check and delete the connection |
 | `whoami`, `user list` | The token's user; the workspace's members |
-| `project list`, `project get ENG` | Projects; one project with its states |
+| `project list`, `project get ENG` | Projects; one project with its states and labels |
 | `state list -P ENG` | Workflow states and their groups |
 | `label list`, `label create NAME`, `label delete NAME` (`-P ENG`) | Labels |
 | `issue list` | Work items, newest first; filters below |
 | `issue get ENG-12 [--comments]` | One work item, description as Markdown |
 | `issue create -P ENG -t TITLE ...` | New work item |
 | `issue update ENG-12 ...` | Change only the fields given |
+| `issue batch-update ENG-3 ENG-4 ...` | The same change to several work items |
+| `issue delete ENG-12 --yes` | Delete a work item |
 | `issue search TEXT` | Title and number search across the workspace |
 | `issue relate ENG-1 blocking ENG-2 ...`, `issue relations ENG-1` | Relations |
-| `comment list ENG-12`, `comment create ENG-12 -b TEXT` | Comments |
+| `issue link list ENG-12`, `issue link create ENG-12 URL [--title T]`, `issue link delete ENG-12 LINK` | URLs attached to a work item; a link goes by its id or its URL |
+| `comment list ENG-12`, `comment create ENG-12 -b TEXT` | Comments; the list shows each one's id |
+| `comment update ENG-12 COMMENT_ID -b TEXT`, `comment delete ENG-12 COMMENT_ID` | Change or delete a comment |
 | `cycle list`, `cycle issues NAME` (`-P ENG`) | Cycles and their work items |
 | `module list`, `module issues NAME` (`-P ENG`) | Modules and their work items |
 | `api METHOD PATH [-d JSON]` | Any v1 endpoint, for what no command covers; `:workspace` in PATH becomes the slug |
 
-`planectl <command> --help` lists every flag with examples.
+Every `list` also answers to `ls`; `issue get` and `project get` to `view` and `show`; `issue update` to `edit`; and each noun to its plural, such as `issues`. `planectl <command> --help` lists every flag with examples.
 
 ### Listing work items
 
 `issue list` reads one project with `-P ENG`, else every active project, and merges them in the `--sort` order (`created`, `updated`, or `priority`). It hides completed and cancelled work items unless `--include-completed`, `--state` or `--state-group` asks for them.
 
 ```sh
-planectl issue list --assignee me
+planectl issue list --assignee me --updated-since 7d
 planectl issue list -P ENG --state "In Progress" --label bug --priority high
 planectl issue list --state-group started,unstarted --sort updated -j | jq -r '.[].identifier'
 ```
 
-Plane Community Edition's list endpoint does not filter, so planectl reads pages of 100 and filters them itself. `--limit` (default 50, `0` for all) stops it once enough items match.
+Plane Community Edition's list endpoint does not filter, so planectl reads pages of 100 and filters them itself. `--limit` (default 50, `0` for all) stops it once enough items match. `--updated-since` takes a date (`2026-12-01`), an RFC 3339 time or an age (`36h`, `7d`, `2w`); it sorts by update time unless `--sort` says otherwise, and then stops reading a project at its first older work item.
 
 ### Writing work items
 
 ```sh
 planectl issue create -P ENG -t "Fix login" -a me --label bug -r high --state Todo
-planectl issue create -P ENG -t "Spec" --description-file spec.md --parent ENG-3 --cycle "Sprint 4"
-planectl issue update ENG-12 --state Done --add-label shipped --remove-label triage
-planectl issue update ENG-12 --assignee none --target-date none --remove-cycle "Sprint 4"
+planectl issue create -P ENG -t "Spec" --description-file spec.md --parent ENG-3 --cycle "Sprint 4" --idempotency-key spec-ENG-3
+planectl issue update ENG-12 --state-group completed --add-label shipped --remove-label triage
+planectl issue update ENG-12 --add-assignee me --remove-cycle "Sprint 4" --cycle "Sprint 5"
+planectl issue update ENG-12 --assignee none --target-date none --dry-run
 git log -1 --format=%B | planectl comment create ENG-12 --body-file -
 ```
 
+- `--assignee` replaces every assignee; `--add-assignee` and `--remove-assignee` keep the others. `none` clears assignees, `--parent`, `--start-date` and `--target-date`. Dates are `YYYY-MM-DD`.
+- `--state-group GROUP` moves to the project's one state in that group; when the project has several, it fails and names them.
+- `--idempotency-key KEY` on `issue create` makes a retry safe: a second create with the same key in the same project returns the first work item. Plane stores the key as the work item's `external_id`, with `external_source` `planectl`.
+- `--remove-cycle` and `--remove-module` succeed when the work item is already out, so a retry succeeds too.
+- `--dry-run` on `create`, `update` and `batch-update` resolves every name, checks every value, prints the request as JSON and writes nothing.
+- `update` and `batch-update` read every work item and resolve every name before they write, so a bad id or name changes nothing.
+
 ### JSON
 
-`issue get`, `issue list` and the write commands print a work item as:
+`issue get` and the write commands print a work item as:
 
 ```json
 {
@@ -78,21 +92,51 @@ git log -1 --format=%B | planectl comment create ENG-12 --body-file -
   "identifier": "ENG-12",
   "url": "https://plane.example.com/acme/browse/ENG-12/",
   "title": "Fix login",
-  "description": "Markdown",
-  "state": { "name": "In Progress", "group": "started" },
+  "state": { "id": "…", "name": "In Progress", "group": "started" },
   "priority": "high",
-  "assignees": [{ "id": "…", "email": "…", "display_name": "…" }],
+  "assignees": [{ "id": "…", "email": "…", "display_name": "…", "name": "…" }],
   "labels": ["bug"],
   "project": { "id": "…", "identifier": "ENG", "name": "Engineering" },
   "parent": "ENG-3",
   "start_date": "2026-12-05",
   "target_date": "2026-12-20",
   "created_at": "…",
-  "updated_at": "…"
+  "updated_at": "…",
+  "description": "Markdown"
 }
 ```
 
-Empty lists print `[]`. `issue get --comments` adds `comments`, oldest first.
+Lists (`issue list`, `issue batch-update`, `cycle issues`, `module issues`) print the same without `description`. Empty lists print `[]`. `issue get --comments` adds `comments`, oldest first, each with an `author` shaped like an assignee.
+
+`--dry-run` prints the request instead:
+
+```json
+{
+  "dry_run": true,
+  "action": "update",
+  "project": "ENG",
+  "identifier": "ENG-12",
+  "fields": { "state": "…", "assignees": ["…"] },
+  "cycle": { "remove": "…", "add": "…" }
+}
+```
+
+### Errors and exit codes
+
+| Exit | `code` | Means |
+|---|---|---|
+| 0 | | Done |
+| 1 | `error` | A runtime or API error |
+| 2 | `usage` | A wrong command, flag or argument, such as an unknown flag, a bad date or a name that matches several |
+| 3 | `not_found` | No such work item or name, or HTTP 404 |
+| 4 | `auth` | Not configured, or HTTP 401 or 403: Plane refused the key or the action |
+| 130 | `interrupted` | Ctrl-C |
+
+With `--json`, a failed command prints nothing on stdout and this on stderr:
+
+```json
+{ "error": { "code": "not_found", "message": "no work item ENG-99 in workspace acme", "exit_code": 3 } }
+```
 
 ## Limits of Plane Community Edition
 

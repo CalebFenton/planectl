@@ -92,6 +92,14 @@ type Comment struct {
 	CreatedAt   time.Time        `json:"created_at"`
 }
 
+// Link is a URL attached to a work item.
+type Link struct {
+	ID        string    `json:"id"`
+	Title     string    `json:"title"`
+	URL       string    `json:"url"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
 // SearchHit is one result of the workspace work item search.
 type SearchHit struct {
 	ID                string `json:"id"`
@@ -110,6 +118,7 @@ type Expandable[T any] struct {
 // UnmarshalJSON accepts null, an id string, or an object with an "id"
 // field.
 func (e *Expandable[T]) UnmarshalJSON(b []byte) error {
+	*e = Expandable[T]{}
 	if string(b) == "null" {
 		return nil
 	}

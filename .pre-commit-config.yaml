@@ -77,7 +77,7 @@ repos:
         language: system
         files: '(\.go|go\.(mod|sum))$'
         pass_filenames: false
-        priority: 0
+        priority: 1
 
       - id: golangci-lint
         name: golangci-lint

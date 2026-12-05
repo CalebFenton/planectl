@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -213,13 +214,18 @@ func TestParseIdentifier(t *testing.T) {
 		{"eng-12", Identifier{"ENG", 12}},
 		{" WEB2-1\n", Identifier{"WEB2", 1}},
 		{"MY-PROJ-3", Identifier{"MY-PROJ", 3}},
+		{"https://plane.example.com/eng/browse/ENG-12/", Identifier{"ENG", 12}},
+		{"http://localhost:8080/eng/browse/eng-7", Identifier{"ENG", 7}},
 	} {
 		got, err := ParseIdentifier(tc.in)
 		if err != nil || got != tc.want {
 			t.Errorf("ParseIdentifier(%q) = %v, %v; want %v", tc.in, got, err, tc.want)
 		}
 	}
-	for _, in := range []string{"", "ENG", "ENG-", "-12", "ENG-0", "ENG-x", "ENG-+5", "12"} {
+	for _, in := range []string{
+		"", "ENG", "ENG-", "-12", "ENG-0", "ENG-x", "ENG-+5", "12", "ENG -12", "ENG/2-1",
+		"https://plane.example.com/eng/projects/ENG-12/", "https://plane.example.com/eng/browse/",
+	} {
 		if _, err := ParseIdentifier(in); err == nil {
 			t.Errorf("ParseIdentifier(%q) succeeded, want an error", in)
 		}
@@ -243,5 +249,60 @@ func TestExpandableDecodesIDsAndObjects(t *testing.T) {
 	}
 	if is.Parent.ID != "" || is.Parent.Obj != nil {
 		t.Errorf("parent = %+v, want empty", is.Parent)
+	}
+}
+
+func TestRemovingAWorkItemThatIsNotThereSucceeds(t *testing.T) {
+	for status, wantErr := range map[int]bool{http.StatusNotFound: false, http.StatusInternalServerError: true} {
+		var got []string
+		c := testClient(func(w http.ResponseWriter, r *http.Request) {
+			got = append(got, r.Method+" "+r.URL.Path)
+			w.WriteHeader(status)
+		})
+		for _, remove := range []func(context.Context, string, string, string) error{c.RemoveFromCycle, c.RemoveFromModule} {
+			if err := remove(context.Background(), "p", "g", "i"); (err != nil) != wantErr {
+				t.Errorf("HTTP %d: err = %v, want error %v", status, err, wantErr)
+			}
+		}
+		want := []string{
+			"DELETE /api/v1/workspaces/ws/projects/p/cycles/g/cycle-issues/i/",
+			"DELETE /api/v1/workspaces/ws/projects/p/modules/g/module-issues/i/",
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("sent %v, want %v", got, want)
+		}
+	}
+}
+
+func TestCreateIssueReturnsTheWorkItemThatHasTheExternalID(t *testing.T) {
+	c := testClient(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "POST /api/v1/workspaces/ws/projects/p/work-items/":
+			// Plane's answer when external_source and external_id are taken.
+			w.WriteHeader(http.StatusConflict)
+			fmt.Fprint(w, `{"error":"Issue with the same external id and external source already exists","id":"first"}`)
+		case "GET /api/v1/workspaces/ws/projects/p/work-items/first/":
+			fmt.Fprint(w, `{"id":"first","sequence_id":4}`)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	is, err := c.CreateIssue(context.Background(), "p", map[string]any{"name": "x", "external_source": "planectl", "external_id": "k"})
+	if err != nil || is.ID != "first" || is.SequenceID != 4 {
+		t.Fatalf("got %+v, %v; want the work item that has the key", is, err)
+	}
+}
+
+func TestPathSegmentsAreEscaped(t *testing.T) {
+	var got string
+	c := testClient(func(w http.ResponseWriter, r *http.Request) {
+		got = r.URL.EscapedPath()
+		fmt.Fprint(w, `{}`)
+	})
+	if _, err := c.Comment(context.Background(), "p", "i", "../../x?y"); err != nil {
+		t.Fatal(err)
+	}
+	if want := "/api/v1/workspaces/ws/projects/p/work-items/i/comments/..%2F..%2Fx%3Fy/"; got != want {
+		t.Fatalf("requested %s, want %s: an id must stay one path segment", got, want)
 	}
 }

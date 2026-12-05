@@ -92,6 +92,14 @@ func TestToMarkdownReadsTipTapTaskItems(t *testing.T) {
 			`<ul data-type="taskList"><li data-type="taskItem" data-checked="true"><p>a</p></li></ul><ul><li><p>b</p></li></ul>`,
 			"- [x] a\n\n- b",
 		},
+		"empty paragraph before code block": {
+			`<ul data-type="taskList"><li data-type="taskItem" data-checked="true"><div><p></p><pre><code class="language-go">x := 1</code></pre></div></li></ul>`,
+			"- [x]\n  \n  ```go\n  x := 1\n  ```",
+		},
+		"inline emphasis without paragraph": {
+			`<ul data-type="taskList"><li data-type="taskItem" data-checked="false"><strong>bold</strong></li></ul>`,
+			"- [ ] **bold**",
+		},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -123,6 +131,16 @@ func TestToHTMLKeepsAComponentTagSpanningLines(t *testing.T) {
 	}
 	if strings.Contains(got, "&lt;") || !strings.HasSuffix(got, `entity_identifier="u1"></mention-component> please</p>`) {
 		t.Errorf("got\n%s", got)
+	}
+	// Block components spanning lines stay bare; inline mentions on their
+	// own line stay inside <p>.
+	block, err := ToHTML("<image-component\n  src=\"a\">\n</image-component>\n\n<mention-component\n  entity_identifier=\"u1\">\n</mention-component>")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantBlock := "<image-component\nsrc=\"a\">\n</image-component>\n<p><mention-component\nentity_identifier=\"u1\">\n</mention-component></p>"
+	if block != wantBlock {
+		t.Errorf("got\n%s\nwant\n%s", block, wantBlock)
 	}
 }
 

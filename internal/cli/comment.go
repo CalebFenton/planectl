@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 
@@ -13,17 +12,18 @@ import (
 )
 
 func newCommentCmd(a *app) *cobra.Command {
-	return group("comment", "Read and add work item comments", newCommentListCmd(a), newCommentCreateCmd(a))
+	return group("comment", []string{"comments"}, "Read, add, change and delete work item comments",
+		newCommentListCmd(a), newCommentCreateCmd(a), newCommentUpdateCmd(a), newCommentDeleteCmd(a))
 }
 
-func (a *app) comments(ctx context.Context, is plane.Issue) ([]CommentView, error) {
+func (a *app) comments(ctx context.Context, is plane.Issue) ([]commentView, error) {
 	cms, err := a.client.Comments(ctx, is.Project.ID, is.ID)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]CommentView, 0, len(cms))
+	out := make([]commentView, 0, len(cms))
 	for _, cm := range cms {
-		c, err := commentView(cm)
+		c, err := newCommentView(cm)
 		if err != nil {
 			return nil, err
 		}
@@ -59,6 +59,40 @@ func newCommentListCmd(a *app) *cobra.Command {
 	}
 }
 
+// commentHTML reads the --body or --body-file comment as HTML.
+func (a *app) commentHTML(cmd *cobra.Command) (string, error) {
+	text, _, err := a.readText(cmd, "body")
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(text) == "" {
+		return "", usagef("the comment is empty")
+	}
+	return markup.ToHTML(text)
+}
+
+func bodyFlags(cmd *cobra.Command) {
+	textFlags(cmd, "body", "b", "comment, Markdown", "Markdown comment")
+	cmd.MarkFlagsOneRequired("body", "body-file")
+}
+
+// printSavedComment reads a comment back with its author expanded, which
+// create and update return as an id.
+func (a *app) printSavedComment(ctx context.Context, is plane.Issue, commentID, verb string) error {
+	cm, err := a.client.Comment(ctx, is.Project.ID, is.ID, commentID)
+	if err != nil {
+		return err
+	}
+	out, err := newCommentView(cm)
+	if err != nil {
+		return err
+	}
+	return a.emit(out, func() error {
+		fmt.Fprintf(a.out, "%s comment %s\n", verb, out.ID)
+		return nil
+	})
+}
+
 func newCommentCreateCmd(a *app) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "create ID",
@@ -68,22 +102,11 @@ func newCommentCreateCmd(a *app) *cobra.Command {
 		Args: cobra.ExactArgs(1),
 		RunE: a.online(func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
-			id, err := plane.ParseIdentifier(args[0])
+			html, err := a.commentHTML(cmd)
 			if err != nil {
 				return err
 			}
-			text, err := a.readText(cmd, "body")
-			if err != nil {
-				return err
-			}
-			if strings.TrimSpace(text) == "" {
-				return errors.New("the comment is empty")
-			}
-			html, err := markup.ToHTML(text)
-			if err != nil {
-				return err
-			}
-			is, err := a.client.Issue(ctx, id)
+			is, err := a.getIssue(ctx, args[0])
 			if err != nil {
 				return err
 			}
@@ -91,26 +114,62 @@ func newCommentCreateCmd(a *app) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			// Plane returns a new comment's actor as an id, even with
-			// expand=actor; the key's user wrote it.
-			me, err := a.cache.whoami(ctx)
+			return a.printSavedComment(ctx, is, cm.ID, "Added")
+		}),
+	}
+	bodyFlags(cmd)
+	return cmd
+}
+
+func newCommentUpdateCmd(a *app) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:     "update ID COMMENT_ID",
+		Short:   "Replace a comment's text",
+		Example: `  planectl comment update ENG-12 0c6f… --body "Status: merged"`,
+		Args:    cobra.ExactArgs(2),
+		RunE: a.online(func(cmd *cobra.Command, args []string) error {
+			ctx := cmd.Context()
+			html, err := a.commentHTML(cmd)
 			if err != nil {
 				return err
 			}
-			cm.Actor.Obj = &me
-			out, err := commentView(cm)
+			is, err := a.getIssue(ctx, args[0])
 			if err != nil {
 				return err
 			}
+			cm, err := a.client.UpdateComment(ctx, is.Project.ID, is.ID, args[1], html)
+			if err != nil {
+				return err
+			}
+			return a.printSavedComment(ctx, is, cm.ID, "Updated")
+		}),
+	}
+	bodyFlags(cmd)
+	return cmd
+}
+
+func newCommentDeleteCmd(a *app) *cobra.Command {
+	return &cobra.Command{
+		Use:   "delete ID COMMENT_ID",
+		Short: "Delete a comment",
+		Args:  cobra.ExactArgs(2),
+		RunE: a.online(func(cmd *cobra.Command, args []string) error {
+			ctx := cmd.Context()
+			is, err := a.getIssue(ctx, args[0])
+			if err != nil {
+				return err
+			}
+			if err := a.client.DeleteComment(ctx, is.Project.ID, is.ID, args[1]); err != nil {
+				return err
+			}
+			out := struct {
+				ID      string `json:"id"`
+				Deleted bool   `json:"deleted"`
+			}{args[1], true}
 			return a.emit(out, func() error {
-				fmt.Fprintf(a.out, "Commented on %s\n", id)
+				fmt.Fprintf(a.out, "Deleted comment %s\n", out.ID)
 				return nil
 			})
 		}),
 	}
-	cmd.Flags().StringP("body", "b", "", "comment, Markdown")
-	cmd.Flags().String("body-file", "", "read the Markdown comment from this file (- for stdin)")
-	cmd.MarkFlagsMutuallyExclusive("body", "body-file")
-	cmd.MarkFlagsOneRequired("body", "body-file")
-	return cmd
 }

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"iter"
@@ -71,8 +72,35 @@ func (e *APIError) Error() string {
 	return msg + ": " + body
 }
 
-func (c *Client) workspacePath(path string) string {
-	return "workspaces/" + url.PathEscape(c.Workspace) + "/" + path
+// HTTPStatus returns the status of the response that err reports, or 0
+// when err is not an APIError.
+func HTTPStatus(err error) int {
+	if apiErr, ok := errors.AsType[*APIError](err); ok {
+		return apiErr.Status
+	}
+	return 0
+}
+
+// joinPath escapes each segment, so a name or id cannot change the path.
+func joinPath(parts ...string) string {
+	escaped := make([]string, len(parts))
+	for i, p := range parts {
+		escaped[i] = url.PathEscape(p)
+	}
+	return strings.Join(escaped, "/") + "/"
+}
+
+func (c *Client) workspacePath(parts ...string) string {
+	return joinPath(append([]string{"workspaces", c.Workspace}, parts...)...)
+}
+
+func (c *Client) projectPath(projectID string, parts ...string) string {
+	return c.workspacePath(append([]string{"projects", projectID}, parts...)...)
+}
+
+// IssueURL returns the web UI address of a work item.
+func (c *Client) IssueURL(id Identifier) string {
+	return fmt.Sprintf("%s/%s/browse/%s/", c.BaseURL, url.PathEscape(c.Workspace), url.PathEscape(id.String()))
 }
 
 // do sends one request and decodes its JSON response into out; a nil out
@@ -86,6 +114,18 @@ func (c *Client) do(ctx context.Context, method, path string, query url.Values, 
 		return fmt.Errorf("%s %s: decode response: %w", method, path, err)
 	}
 	return nil
+}
+
+func get[T any](ctx context.Context, c *Client, path string, query url.Values) (T, error) {
+	var out T
+	err := c.do(ctx, http.MethodGet, path, query, nil, &out)
+	return out, err
+}
+
+func post[T any](ctx context.Context, c *Client, path string, body any) (T, error) {
+	var out T
+	err := c.do(ctx, http.MethodPost, path, nil, body, &out)
+	return out, err
 }
 
 // Raw sends one request to /api/v1/<path>, which must end with a slash,
@@ -188,11 +228,11 @@ func all[T any](ctx context.Context, c *Client, path string, query url.Values) i
 	}
 }
 
-// collect reads a whole list; an empty list is an empty slice, not nil,
-// so it encodes as [].
-func collect[T any](seq iter.Seq2[T, error]) ([]T, error) {
+// list reads a whole paginated list; an empty list is an empty slice, not
+// nil, so it encodes as [].
+func list[T any](ctx context.Context, c *Client, path string, query url.Values) ([]T, error) {
 	out := []T{}
-	for item, err := range seq {
+	for item, err := range all[T](ctx, c, path, query) {
 		if err != nil {
 			return nil, err
 		}
