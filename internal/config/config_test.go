@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -20,7 +21,8 @@ func TestSaveIsOwnerOnlyAndEnvironmentOverridesIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if mode := info.Mode().Perm(); mode != 0o600 {
+	// Windows has no permission bits; %AppData% is private to the user.
+	if mode := info.Mode().Perm(); mode != 0o600 && runtime.GOOS != "windows" {
 		t.Errorf("config mode %o, want 600: it holds the API key", mode)
 	}
 	got, err := Load()
@@ -33,7 +35,7 @@ func TestSaveIsOwnerOnlyAndEnvironmentOverridesIt(t *testing.T) {
 }
 
 func TestEnvironmentAloneConfiguresWithoutAConfigDirectory(t *testing.T) {
-	for _, env := range []string{"PLANECTL_CONFIG", "HOME", "XDG_CONFIG_HOME"} {
+	for _, env := range []string{"PLANECTL_CONFIG", "HOME", "XDG_CONFIG_HOME", "AppData"} {
 		t.Setenv(env, "")
 	}
 	t.Setenv("PLANE_URL", "https://env")

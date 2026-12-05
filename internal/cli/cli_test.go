@@ -488,7 +488,7 @@ func TestAuthLoginTakesOriginAndWorkspaceFromAPastedURL(t *testing.T) {
 func TestAuthStatusWithoutHomeDir(t *testing.T) {
 	srv := httptest.NewServer(&fakePlane{})
 	defer srv.Close()
-	for _, env := range []string{"PLANECTL_CONFIG", "HOME", "XDG_CONFIG_HOME"} {
+	for _, env := range []string{"PLANECTL_CONFIG", "HOME", "XDG_CONFIG_HOME", "AppData"} {
 		t.Setenv(env, "")
 	}
 	t.Setenv("PLANE_URL", srv.URL)
