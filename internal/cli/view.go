@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/CalebFenton/planectl/internal/markup"
 	"github.com/CalebFenton/planectl/internal/plane"
@@ -12,24 +13,23 @@ import (
 // IssueView is a work item as planectl prints it: names instead of ids,
 // Markdown instead of HTML.
 type IssueView struct {
-	ID          string       `json:"id"`
-	Identifier  string       `json:"identifier"`
-	URL         string       `json:"url"`
-	Title       string       `json:"title"`
-	Description string       `json:"description"`
-	State       StateView    `json:"state"`
-	Priority    string       `json:"priority"`
-	Assignees   []UserView   `json:"assignees"`
-	Labels      []string     `json:"labels"`
-	Project     ProjectView  `json:"project"`
-	ParentID    string       `json:"parent_id,omitempty"`
-	Parent      string       `json:"parent,omitempty"`
-	StartDate   string       `json:"start_date,omitempty"`
-	TargetDate  string       `json:"target_date,omitempty"`
-	CreatedAt   *plane.Time  `json:"created_at,omitempty"`
-	UpdatedAt   *plane.Time  `json:"updated_at,omitempty"`
-	CompletedAt *plane.Time  `json:"completed_at,omitempty"`
-	Comments    []CommentOut `json:"comments,omitempty"`
+	ID          string        `json:"id"`
+	Identifier  string        `json:"identifier"`
+	URL         string        `json:"url"`
+	Title       string        `json:"title"`
+	Description string        `json:"description"`
+	State       StateView     `json:"state"`
+	Priority    string        `json:"priority"`
+	Assignees   []UserView    `json:"assignees"`
+	Labels      []string      `json:"labels"`
+	Project     ProjectView   `json:"project"`
+	Parent      string        `json:"parent,omitempty"`
+	StartDate   string        `json:"start_date,omitempty"`
+	TargetDate  string        `json:"target_date,omitempty"`
+	CreatedAt   time.Time     `json:"created_at"`
+	UpdatedAt   time.Time     `json:"updated_at"`
+	CompletedAt *time.Time    `json:"completed_at,omitempty"`
+	Comments    []CommentView `json:"comments,omitzero"`
 }
 
 // StateView names a work item's state and its group.
@@ -38,11 +38,12 @@ type StateView struct {
 	Group string `json:"group"`
 }
 
-// UserView names a user.
+// UserView names a user. Role is set for workspace members only.
 type UserView struct {
 	ID          string `json:"id"`
-	Email       string `json:"email"`
-	DisplayName string `json:"display_name"`
+	Email       string `json:"email,omitempty"`
+	DisplayName string `json:"display_name,omitempty"`
+	Role        string `json:"role,omitempty"`
 }
 
 // ProjectView names a project.
@@ -52,20 +53,20 @@ type ProjectView struct {
 	Name       string `json:"name"`
 }
 
-// CommentOut is a comment as planectl prints it.
-type CommentOut struct {
-	ID        string      `json:"id"`
-	Author    string      `json:"author"`
-	Body      string      `json:"body"`
-	CreatedAt *plane.Time `json:"created_at,omitempty"`
+// CommentView is a comment as planectl prints it.
+type CommentView struct {
+	ID        string    `json:"id"`
+	Author    string    `json:"author"`
+	Body      string    `json:"body"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
 func userView(u plane.User) UserView {
 	return UserView{ID: u.ID, Email: u.Email, DisplayName: u.DisplayName}
 }
 
-// view converts an issue read with state, labels, assignees and project
-// expanded.
+// view converts a work item read with plane's standard expansion. A
+// field that came back unexpanded shows its id.
 func (a *app) view(ctx context.Context, is plane.Issue) (IssueView, error) {
 	v := IssueView{
 		ID:          is.ID,
@@ -79,37 +80,43 @@ func (a *app) view(ctx context.Context, is plane.Issue) (IssueView, error) {
 		Assignees:   []UserView{},
 		Labels:      []string{},
 	}
-	var p plane.Project
-	if !is.Project.As(&p) {
-		var err error
-		if p, err = a.cache.project(ctx, is.Project.ID); err != nil {
+	p := is.Project.Obj
+	if p == nil {
+		found, err := a.cache.project(ctx, is.Project.ID)
+		if err != nil {
 			return v, err
 		}
+		p = &found
 	}
 	v.Project = ProjectView{ID: p.ID, Identifier: p.Identifier, Name: p.Name}
-	v.Identifier = fmt.Sprintf("%s-%d", p.Identifier, is.SequenceID)
-	v.URL = fmt.Sprintf("%s/%s/browse/%s/", a.cfg.URL, a.cfg.Workspace, v.Identifier)
-
-	var st plane.State
-	if is.State.As(&st) {
-		v.State = StateView{Name: st.Name, Group: st.Group}
+	v.Identifier = plane.Identifier{Project: p.Identifier, Sequence: is.SequenceID}.String()
+	v.URL = fmt.Sprintf("%s/%s/browse/%s/", a.client.BaseURL, a.client.Workspace, v.Identifier)
+	if s := is.State.Obj; s != nil {
+		v.State = StateView{Name: s.Name, Group: s.Group}
+	} else {
+		v.State = StateView{Name: is.State.ID}
 	}
 	for _, r := range is.Assignees {
-		var u plane.User
-		if r.As(&u) {
-			v.Assignees = append(v.Assignees, userView(u))
+		if u := r.Obj; u != nil {
+			v.Assignees = append(v.Assignees, userView(*u))
 		} else {
 			v.Assignees = append(v.Assignees, UserView{ID: r.ID})
 		}
 	}
 	for _, r := range is.Labels {
-		var l plane.Label
-		if r.As(&l) {
+		if l := r.Obj; l != nil {
 			v.Labels = append(v.Labels, l.Name)
+		} else {
+			v.Labels = append(v.Labels, r.ID)
 		}
 	}
+	// A parent is always in the same project.
 	if is.Parent != nil {
-		v.ParentID = is.Parent.ID
+		if ref := is.Parent.Obj; ref != nil {
+			v.Parent = plane.Identifier{Project: p.Identifier, Sequence: ref.SequenceID}.String()
+		} else {
+			v.Parent = is.Parent.ID
+		}
 	}
 	desc, err := markup.ToMarkdown(is.DescriptionHTML)
 	if err != nil {
@@ -119,7 +126,19 @@ func (a *app) view(ctx context.Context, is plane.Issue) (IssueView, error) {
 	return v, nil
 }
 
-// assigneeNames joins the display names of a work item's assignees.
+// views converts a list of work items.
+func (a *app) views(ctx context.Context, issues []plane.Issue) ([]IssueView, error) {
+	out := make([]IssueView, 0, len(issues))
+	for _, is := range issues {
+		v, err := a.view(ctx, is)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, nil
+}
+
 func (v IssueView) assigneeNames() string {
 	names := make([]string, 0, len(v.Assignees))
 	for _, u := range v.Assignees {
@@ -128,18 +147,31 @@ func (v IssueView) assigneeNames() string {
 	return strings.Join(names, ", ")
 }
 
-// commentOut converts a comment read with its actor expanded.
-func commentOut(cm plane.Comment) (CommentOut, error) {
+// commentView converts a comment read with its actor expanded.
+func commentView(cm plane.Comment) (CommentView, error) {
 	body, err := markup.ToMarkdown(cm.CommentHTML)
 	if err != nil {
-		return CommentOut{}, err
+		return CommentView{}, err
 	}
 	author := cm.Actor.ID
-	var u plane.User
-	if cm.Actor.As(&u) {
+	if u := cm.Actor.Obj; u != nil {
 		author = u.DisplayName
-	} else if cm.ActorDetail != nil {
-		author = cm.ActorDetail.DisplayName
 	}
-	return CommentOut{ID: cm.ID, Author: author, Body: body, CreatedAt: cm.CreatedAt}, nil
+	return CommentView{ID: cm.ID, Author: author, Body: body, CreatedAt: cm.CreatedAt}, nil
+}
+
+// printIssues prints work items as a table, or as JSON with --json.
+func (a *app) printIssues(views []IssueView) error {
+	return a.emit(views, func() error {
+		rows := make([][]string, 0, len(views))
+		for _, v := range views {
+			rows = append(rows, []string{v.Identifier, v.State.Name, v.Priority, orDash(v.assigneeNames()), truncate(v.Title, 70)})
+		}
+		return a.table([]string{"ID", "STATE", "PRIORITY", "ASSIGNEE", "TITLE"}, rows)
+	})
+}
+
+// printComment writes one comment for people to read.
+func (a *app) printComment(c CommentView) {
+	fmt.Fprintf(a.out, "--- %s, %s\n%s\n", c.Author, c.CreatedAt.Local().Format("2006-01-02 15:04"), c.Body)
 }

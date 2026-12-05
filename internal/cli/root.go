@@ -4,10 +4,11 @@ package cli
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
+	"runtime/debug"
 	"strings"
 	"text/tabwriter"
 
@@ -17,22 +18,22 @@ import (
 	"github.com/CalebFenton/planectl/internal/plane"
 )
 
-// version is set at build time with -ldflags "-X ...cli.version=v1.2.3".
-var version = "dev"
+// offline marks commands that run without a Plane connection.
+const offline = "planectl/offline"
 
 // app is the state one invocation shares between commands.
 type app struct {
 	jsonOut   bool
 	workspace string
+	in        io.Reader
 	out       io.Writer
-	cfg       config.Config
 	client    *plane.Client
 	cache     *cache
 }
 
-// NewRoot builds the command tree writing results to out.
-func NewRoot(out io.Writer) *cobra.Command {
-	a := &app{out: out}
+// NewRoot builds the command tree.
+func NewRoot() *cobra.Command {
+	a := &app{}
 	root := &cobra.Command{
 		Use:   "planectl",
 		Short: "Read and change work items in a self-hosted Plane workspace",
@@ -44,13 +45,19 @@ Work items are named PROJECT-NUMBER (ENG-12). Descriptions and comments are
 Markdown on the way in and on the way out; Plane stores them as HTML.
 
 Pass --json (-j) when another program reads the output.`,
-		Version:       version,
+		Version:       version(),
 		SilenceUsage:  true,
 		SilenceErrors: true,
+		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
+			a.in, a.out = cmd.InOrStdin(), cmd.OutOrStdout()
+			if _, ok := cmd.Annotations[offline]; ok {
+				return nil
+			}
+			return a.connect()
+		},
 	}
-	root.SetOut(out)
 	root.PersistentFlags().BoolVarP(&a.jsonOut, "json", "j", false, "JSON output")
-	root.PersistentFlags().StringVarP(&a.workspace, "workspace", "w", "", "workspace slug (default: the one auth login saved, or PLANE_WORKSPACE)")
+	root.PersistentFlags().StringVarP(&a.workspace, "workspace", "w", "", "workspace slug (default: the saved one, or PLANE_WORKSPACE)")
 	root.AddCommand(
 		newAuthCmd(a), newWhoamiCmd(a), newUserCmd(a), newProjectCmd(a), newStateCmd(a),
 		newLabelCmd(a), newIssueCmd(a), newCommentCmd(a), newCycleCmd(a), newModuleCmd(a),
@@ -59,22 +66,29 @@ Pass --json (-j) when another program reads the output.`,
 	return root
 }
 
-// Execute runs planectl and returns the process exit code.
+// Execute runs planectl and returns the process exit code. Ctrl-C cancels
+// the request in flight, including a wait on a rate limit.
 func Execute() int {
-	root := NewRoot(os.Stdout)
-	if err := root.ExecuteContext(context.Background()); err != nil {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	if err := NewRoot().ExecuteContext(ctx); err != nil {
 		fmt.Fprintln(os.Stderr, "planectl:", err)
 		return 1
 	}
 	return 0
 }
 
-// connect loads the config and builds the API client. Commands that talk
-// to Plane call it first.
-func (a *app) connect() error {
-	if a.client != nil {
-		return nil
+// version is what the go command stamped into the binary: the module
+// version for go install, or the commit for a build in a checkout.
+func version() string {
+	if bi, ok := debug.ReadBuildInfo(); ok {
+		return bi.Main.Version
 	}
+	return "unknown"
+}
+
+// connect loads the config and builds the API client.
+func (a *app) connect() error {
 	cfg, err := config.Load()
 	if err != nil {
 		return err
@@ -95,14 +109,16 @@ func (a *app) connect() error {
 	if len(missing) > 0 {
 		return fmt.Errorf("not configured: no %s; run planectl auth login", strings.Join(missing, ", "))
 	}
-	a.cfg = cfg
 	a.client = plane.New(cfg.URL, cfg.APIKey, cfg.Workspace)
 	a.cache = newCache(a.client)
 	return nil
 }
 
-// printJSON writes v as indented JSON.
-func (a *app) printJSON(v any) error {
+// emit prints v as JSON with --json, else calls human.
+func (a *app) emit(v any, human func() error) error {
+	if !a.jsonOut {
+		return human()
+	}
 	enc := json.NewEncoder(a.out)
 	enc.SetIndent("", "  ")
 	enc.SetEscapeHTML(false)
@@ -119,37 +135,22 @@ func (a *app) table(header []string, rows [][]string) error {
 	return tw.Flush()
 }
 
-// emit prints v as JSON with --json, else calls human.
-func (a *app) emit(v any, human func() error) error {
-	if a.jsonOut {
-		return a.printJSON(v)
-	}
-	return human()
-}
-
-// readText returns value, or the contents of file when file is set ("-"
-// reads stdin). Setting both is an error.
-func readText(value, file, flagName string) (string, error) {
-	if file == "" {
-		return value, nil
-	}
-	if value != "" {
-		return "", fmt.Errorf("--%s and --%s-file are exclusive", flagName, flagName)
-	}
+// readText returns value, or the contents of file when file is set; "-"
+// reads stdin.
+func (a *app) readText(value, file string) (string, error) {
 	var data []byte
 	var err error
-	if file == "-" {
-		data, err = io.ReadAll(os.Stdin)
-	} else {
-		data, err = os.ReadFile(file)
-	}
-	if err != nil {
-		return "", fmt.Errorf("--%s-file: %w", flagName, err)
-	}
-	return string(data), nil
-}
+	switch file {
+	case "":
+		return value, nil
+	case "-":
+		data, err = io.ReadAll(a.in)
+	default:
+		data, err = os.ReadFile(file) //nolint:gosec // G304: reading the file the user named is the point
 
-var errNothingToChange = errors.New("nothing to change: pass at least one flag")
+	}
+	return string(data), err
+}
 
 // truncate shortens s to n runes for table cells.
 func truncate(s string, n int) string {

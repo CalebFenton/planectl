@@ -1,72 +1,57 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
-	"fmt"
-	"io"
+	"errors"
 	"net/url"
-	"os"
 	"strings"
 
 	"github.com/spf13/cobra"
 )
 
 func newAPICmd(a *app) *cobra.Command {
-	var data string
+	var data, dataFile string
 	cmd := &cobra.Command{
 		Use:   "api METHOD PATH",
 		Short: "Call any REST API v1 endpoint",
-		Long: `Send one request to /api/v1/PATH with the saved API key and print the JSON
+		Long: `Send one request to /api/v1/PATH with the saved API key and print the
 response. ":workspace" in PATH becomes the workspace slug. Use it for what no
 command covers; the endpoints are listed at /api/v1/schema/swagger-ui/.`,
-		Example: `  planectl api GET workspaces/:workspace/projects/
+		Example: `  planectl api GET 'workspaces/:workspace/projects/?per_page=5'
   planectl api PATCH workspaces/:workspace/projects/$ID/ --data '{"cycle_view": true}'
-  jq -n --arg n "$NAME" '{name: $n}' | planectl api POST workspaces/:workspace/projects/$ID/labels/ --data -`,
+  jq -n --arg n "$NAME" '{name: $n}' | planectl api POST workspaces/:workspace/projects/$ID/labels/ --data-file -`,
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := a.connect(); err != nil {
-				return err
-			}
-			method := strings.ToUpper(args[0])
-			path := strings.ReplaceAll(args[1], ":workspace", url.PathEscape(a.cfg.Workspace))
-			var query url.Values
-			if i := strings.IndexByte(path, '?'); i >= 0 {
-				q, err := url.ParseQuery(path[i+1:])
-				if err != nil {
-					return err
-				}
-				path, query = path[:i], q
-			}
-			var body any
-			if data != "" {
-				raw := []byte(data)
-				if data == "-" {
-					var err error
-					if raw, err = io.ReadAll(os.Stdin); err != nil {
-						return err
-					}
-				}
-				var v any
-				if err := json.Unmarshal(raw, &v); err != nil {
-					return fmt.Errorf("--data is not JSON: %w", err)
-				}
-				body = v
-			}
-			resp, err := a.client.Raw(cmd.Context(), method, path, query, body)
+			u, err := url.Parse(strings.ReplaceAll(args[1], ":workspace", url.PathEscape(a.client.Workspace)))
 			if err != nil {
 				return err
 			}
-			if len(resp) == 0 {
-				return nil
+			var body any
+			if data != "" || dataFile != "" {
+				text, err := a.readText(data, dataFile)
+				if err != nil {
+					return err
+				}
+				if !json.Valid([]byte(text)) {
+					return errors.New("the request body is not JSON")
+				}
+				body = json.RawMessage(text)
 			}
-			var v any
-			if json.Unmarshal(resp, &v) != nil {
-				_, err = a.out.Write(resp)
+			resp, err := a.client.Raw(cmd.Context(), strings.ToUpper(args[0]), u.Path, u.Query(), body)
+			if err != nil || len(resp) == 0 {
 				return err
 			}
-			return a.printJSON(v)
+			var pretty bytes.Buffer
+			if json.Indent(&pretty, resp, "", "  ") == nil {
+				resp = pretty.Bytes()
+			}
+			_, err = a.out.Write(append(resp, '\n'))
+			return err
 		},
 	}
-	cmd.Flags().StringVarP(&data, "data", "d", "", "JSON request body (- reads stdin)")
+	cmd.Flags().StringVarP(&data, "data", "d", "", "JSON request body")
+	cmd.Flags().StringVar(&dataFile, "data-file", "", "read the JSON request body from this file (- for stdin)")
+	cmd.MarkFlagsMutuallyExclusive("data", "data-file")
 	return cmd
 }

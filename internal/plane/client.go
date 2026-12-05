@@ -6,9 +6,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
+	"iter"
+	"maps"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -16,31 +17,40 @@ import (
 	"time"
 )
 
+const (
+	// maxRetries bounds how often a request rate-limited with 429 is resent.
+	maxRetries = 5
+	// maxRetryWait caps one wait, whatever Retry-After asks for.
+	maxRetryWait = time.Minute
+	// perPage is the page size of every list; Plane accepts up to 1000.
+	perPage = 100
+)
+
 // Client calls one workspace of one Plane instance.
 type Client struct {
 	BaseURL   string // instance origin, such as https://plane.example.com
-	APIKey    string
 	Workspace string // workspace slug
-	HTTP      *http.Client
-	// MaxRetries bounds how often a request rate-limited with 429 is retried.
-	MaxRetries int
-	// Sleep waits between retries; tests replace it.
-	Sleep func(time.Duration)
+	apiKey    string
+	http      *http.Client
 }
 
 // New returns a client with a 30-second request timeout.
 func New(baseURL, apiKey, workspace string) *Client {
 	return &Client{
-		BaseURL:    strings.TrimRight(baseURL, "/"),
-		APIKey:     apiKey,
-		Workspace:  workspace,
-		HTTP:       &http.Client{Timeout: 30 * time.Second},
-		MaxRetries: 5,
-		Sleep:      time.Sleep,
+		BaseURL:   strings.TrimRight(baseURL, "/"),
+		Workspace: workspace,
+		apiKey:    apiKey,
+		http: &http.Client{
+			Timeout: 30 * time.Second,
+			// Plane answers a path without its trailing slash with 301.
+			// Following it would resend a POST, PATCH or DELETE as a GET,
+			// and send X-API-Key to wherever Location points.
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
 	}
 }
 
-// APIError is a non-2xx response.
+// APIError is a response outside 2xx.
 type APIError struct {
 	Method string
 	Path   string
@@ -51,31 +61,21 @@ type APIError struct {
 func (e *APIError) Error() string {
 	body := strings.TrimSpace(e.Body)
 	if len(body) > 500 {
-		body = body[:500] + "..."
+		body = strings.ToValidUTF8(body[:500], "") + "…"
 	}
 	return fmt.Sprintf("%s %s: HTTP %d: %s", e.Method, e.Path, e.Status, body)
 }
 
-// IsNotFound reports whether err is an HTTP 404 from Plane.
-func IsNotFound(err error) bool {
-	var apiErr *APIError
-	return errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound
+func (c *Client) workspacePath(path string) string {
+	return "workspaces/" + url.PathEscape(c.Workspace) + "/" + path
 }
 
-// WorkspacePath prefixes path with this client's workspace.
-func (c *Client) WorkspacePath(path string) string {
-	return "workspaces/" + url.PathEscape(c.Workspace) + "/" + strings.TrimLeft(path, "/")
-}
-
-// Do sends one request to /api/v1/<path> and decodes a JSON response into
-// out when out is not nil. path must end with a slash, as Plane requires.
-func (c *Client) Do(ctx context.Context, method, path string, query url.Values, body, out any) error {
+// do sends one request and decodes a JSON response into out unless out
+// is nil.
+func (c *Client) do(ctx context.Context, method, path string, query url.Values, body, out any) error {
 	raw, err := c.Raw(ctx, method, path, query, body)
-	if err != nil {
+	if err != nil || out == nil || len(raw) == 0 {
 		return err
-	}
-	if out == nil || len(raw) == 0 {
-		return nil
 	}
 	if err := json.Unmarshal(raw, out); err != nil {
 		return fmt.Errorf("%s %s: decode response: %w", method, path, err)
@@ -83,7 +83,9 @@ func (c *Client) Do(ctx context.Context, method, path string, query url.Values, 
 	return nil
 }
 
-// Raw sends one request and returns the response body unparsed.
+// Raw sends one request to /api/v1/<path> and returns the response body.
+// path must end with a slash. body, when not nil, is sent as JSON; a
+// json.RawMessage goes as is.
 func (c *Client) Raw(ctx context.Context, method, path string, query url.Values, body any) ([]byte, error) {
 	var payload []byte
 	if body != nil {
@@ -92,7 +94,7 @@ func (c *Client) Raw(ctx context.Context, method, path string, query url.Values,
 			return nil, fmt.Errorf("encode request body: %w", err)
 		}
 	}
-	u := c.BaseURL + "/api/v1/" + strings.TrimLeft(path, "/")
+	u := c.BaseURL + "/api/v1/" + path
 	if len(query) > 0 {
 		u += "?" + query.Encode()
 	}
@@ -101,12 +103,12 @@ func (c *Client) Raw(ctx context.Context, method, path string, query url.Values,
 		if err != nil {
 			return nil, err
 		}
-		req.Header.Set("X-API-Key", c.APIKey)
+		req.Header.Set("X-Api-Key", c.apiKey)
 		req.Header.Set("Accept", "application/json")
 		if body != nil {
 			req.Header.Set("Content-Type", "application/json")
 		}
-		resp, err := c.HTTP.Do(req)
+		resp, err := c.http.Do(req)
 		if err != nil {
 			return nil, err
 		}
@@ -115,24 +117,36 @@ func (c *Client) Raw(ctx context.Context, method, path string, query url.Values,
 		if err != nil {
 			return nil, fmt.Errorf("%s %s: read response: %w", method, path, err)
 		}
-		if resp.StatusCode == http.StatusTooManyRequests && attempt < c.MaxRetries {
-			c.Sleep(retryAfter(resp.Header.Get("Retry-After"), attempt))
-			continue
-		}
-		if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		switch {
+		case resp.StatusCode == http.StatusTooManyRequests && attempt < maxRetries:
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(retryDelay(resp.Header.Get("Retry-After"), attempt)):
+			}
+		case resp.StatusCode >= 300 && resp.StatusCode < 400:
+			return nil, &APIError{
+				Method: method, Path: path, Status: resp.StatusCode,
+				Body: "redirect to " + resp.Header.Get("Location") + "; API paths end with /",
+			}
+		case resp.StatusCode < 200 || resp.StatusCode > 299:
 			return nil, &APIError{Method: method, Path: path, Status: resp.StatusCode, Body: string(data)}
+		default:
+			return data, nil
 		}
-		return data, nil
 	}
 }
 
-// retryAfter reads a Retry-After header in seconds, falling back to an
-// exponential backoff starting at one second.
-func retryAfter(header string, attempt int) time.Duration {
-	if s, err := strconv.Atoi(strings.TrimSpace(header)); err == nil && s >= 0 {
-		return time.Duration(s) * time.Second
+// retryDelay reads Retry-After in either form RFC 9110 allows, seconds or
+// an HTTP date, else backs off exponentially from one second.
+func retryDelay(header string, attempt int) time.Duration {
+	d := time.Second << attempt
+	if s, err := strconv.Atoi(header); err == nil {
+		d = time.Duration(s) * time.Second
+	} else if t, err := http.ParseTime(header); err == nil {
+		d = time.Until(t)
 	}
-	return time.Second << attempt
+	return min(max(d, 0), maxRetryWait)
 }
 
 // page is one page of a cursor-paginated list.
@@ -142,35 +156,42 @@ type page[T any] struct {
 	NextPageResults bool   `json:"next_page_results"`
 }
 
-// perPage is the page size for every list; Plane accepts up to 1000.
-const perPage = 100
-
-// List fetches every page of a paginated list, or stops once keep has
-// accepted limit items when limit > 0. keep may be nil to accept every item.
-func List[T any](ctx context.Context, c *Client, path string, query url.Values, limit int, keep func(T) bool) ([]T, error) {
-	q := url.Values{}
-	for k, v := range query {
-		q[k] = v
+// all yields the items of a cursor-paginated list, fetching each page
+// when the caller reaches it, so a caller that stops early reads no more.
+func all[T any](ctx context.Context, c *Client, path string, query url.Values) iter.Seq2[T, error] {
+	return func(yield func(T, error) bool) {
+		q := url.Values{}
+		maps.Copy(q, query)
+		q.Set("per_page", strconv.Itoa(perPage))
+		for {
+			var p page[T]
+			if err := c.do(ctx, http.MethodGet, path, q, nil, &p); err != nil {
+				var zero T
+				yield(zero, err)
+				return
+			}
+			for _, item := range p.Results {
+				if !yield(item, nil) {
+					return
+				}
+			}
+			if !p.NextPageResults || p.NextCursor == "" {
+				return
+			}
+			q.Set("cursor", p.NextCursor)
+		}
 	}
-	q.Set("per_page", strconv.Itoa(perPage))
-	var out []T
-	for {
-		var p page[T]
-		if err := c.Do(ctx, http.MethodGet, path, q, nil, &p); err != nil {
+}
+
+// collect reads a whole list; an empty list is an empty slice, not nil,
+// so it encodes as [].
+func collect[T any](seq iter.Seq2[T, error]) ([]T, error) {
+	out := []T{}
+	for item, err := range seq {
+		if err != nil {
 			return nil, err
 		}
-		for _, item := range p.Results {
-			if keep != nil && !keep(item) {
-				continue
-			}
-			out = append(out, item)
-			if limit > 0 && len(out) >= limit {
-				return out, nil
-			}
-		}
-		if !p.NextPageResults || p.NextCursor == "" {
-			return out, nil
-		}
-		q.Set("cursor", p.NextCursor)
+		out = append(out, item)
 	}
+	return out, nil
 }

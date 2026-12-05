@@ -7,135 +7,238 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
+	"unicode/utf8"
 )
 
-func TestListFollowsCursorsAndStopsAtLimit(t *testing.T) {
-	var requests int
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests++
-		if got := r.Header.Get("X-API-Key"); got != "k" {
-			t.Errorf("X-API-Key = %q", got)
-		}
-		cursor := r.URL.Query().Get("cursor")
-		page := map[string]any{"next_page_results": true}
-		switch cursor {
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// testClient answers every request with h, in memory, so the client's
+// timers run on synctest's clock.
+func testClient(h http.HandlerFunc) *Client {
+	c := New("http://plane.test/", "k", "ws")
+	c.http.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		rec := httptest.NewRecorder()
+		h(rec, r)
+		return rec.Result(), nil
+	})
+	return c
+}
+
+// threePages serves ids 1-5 over three cursor pages, as Plane does.
+func threePages(requests *int) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		*requests++
+		p := map[string]any{"next_page_results": true}
+		switch r.URL.Query().Get("cursor") {
 		case "":
-			page["results"] = []map[string]string{{"id": "1"}, {"id": "2"}}
-			page["next_cursor"] = "100:1:0"
+			p["results"], p["next_cursor"] = []map[string]string{{"id": "1"}, {"id": "2"}}, "100:1:0"
 		case "100:1:0":
-			page["results"] = []map[string]string{{"id": "3"}, {"id": "4"}}
-			page["next_cursor"] = "100:2:0"
+			p["results"], p["next_cursor"] = []map[string]string{{"id": "3"}, {"id": "4"}}, "100:2:0"
 		default:
-			page["results"] = []map[string]string{{"id": "5"}}
-			page["next_page_results"] = false
+			p["results"], p["next_page_results"] = []map[string]string{{"id": "5"}}, false
 		}
-		_ = json.NewEncoder(w).Encode(page)
-	}))
-	defer srv.Close()
-	c := New(srv.URL, "k", "ws")
-
-	all, err := List[State](context.Background(), c, "x/", nil, 0, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(all) != 5 || requests != 3 {
-		t.Fatalf("got %d items in %d requests, want 5 in 3", len(all), requests)
-	}
-
-	requests = 0
-	odd := func(s State) bool { return s.ID == "1" || s.ID == "3" || s.ID == "5" }
-	some, err := List(context.Background(), c, "x/", nil, 2, odd)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(some) != 2 || some[1].ID != "3" || requests != 2 {
-		t.Fatalf("got %+v in %d requests, want ids 1,3 in 2", some, requests)
+		_ = json.NewEncoder(w).Encode(p)
 	}
 }
 
-func TestRetriesRateLimitWithRetryAfter(t *testing.T) {
-	var calls int
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		calls++
-		if calls <= 2 {
-			w.Header().Set("Retry-After", "7")
+func TestListReadsEveryPage(t *testing.T) {
+	var requests int
+	c := testClient(threePages(&requests))
+	states, err := c.States(context.Background(), "p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, s := range states {
+		ids = append(ids, s.ID)
+	}
+	if strings.Join(ids, ",") != "1,2,3,4,5" || requests != 3 {
+		t.Fatalf("got ids %v in %d requests, want 1-5 in 3", ids, requests)
+	}
+}
+
+func TestIssuesStopsFetchingWhenTheCallerStops(t *testing.T) {
+	var requests int
+	c := testClient(threePages(&requests))
+	var got []string
+	for is, err := range c.Issues(context.Background(), "p", "-created_at") {
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got = append(got, is.ID); len(got) == 3 {
+			break
+		}
+	}
+	if requests != 2 {
+		t.Fatalf("read %v in %d requests, want 2: the third page was not needed", got, requests)
+	}
+}
+
+func TestEmptyListEncodesAsEmptyArray(t *testing.T) {
+	c := testClient(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"results":[],"next_page_results":false}`)
+	})
+	labels, err := c.Labels(context.Background(), "p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := json.Marshal(labels); string(b) != "[]" {
+		t.Fatalf("empty list encodes as %s, want []", b)
+	}
+}
+
+func TestRetriesRateLimitAsRetryAfterSays(t *testing.T) {
+	cases := map[string]struct {
+		header string
+		want   time.Duration
+	}{
+		"seconds":   {"7", 7 * time.Second},
+		"http date": {"", 45 * time.Second}, // filled in inside the bubble
+		"capped":    {"86400", maxRetryWait},
+		"absent":    {"", time.Second},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				if name == "http date" {
+					tc.header = time.Now().Add(45 * time.Second).UTC().Format(http.TimeFormat)
+				}
+				var calls int
+				c := testClient(func(w http.ResponseWriter, _ *http.Request) {
+					calls++
+					if calls == 1 {
+						if tc.header != "" {
+							w.Header().Set("Retry-After", tc.header)
+						}
+						w.WriteHeader(http.StatusTooManyRequests)
+						return
+					}
+					fmt.Fprint(w, `{"id":"u"}`)
+				})
+				start := time.Now()
+				u, err := c.Me(context.Background())
+				if err != nil || u.ID != "u" {
+					t.Fatalf("Me() = %+v, %v", u, err)
+				}
+				if waited := time.Since(start); waited != tc.want {
+					t.Fatalf("waited %v, want %v", waited, tc.want)
+				}
+			})
+		})
+	}
+}
+
+func TestGivesUpOnRateLimitAfterMaxRetries(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var calls int
+		c := testClient(func(w http.ResponseWriter, _ *http.Request) {
+			calls++
 			w.WriteHeader(http.StatusTooManyRequests)
-			return
+		})
+		_, err := c.Me(context.Background())
+		apiErr, ok := errors.AsType[*APIError](err)
+		if !ok || apiErr.Status != http.StatusTooManyRequests || calls != maxRetries+1 {
+			t.Fatalf("err = %v after %d calls, want HTTP 429 after %d", err, calls, maxRetries+1)
 		}
-		fmt.Fprint(w, `{"id":"u"}`)
-	}))
-	defer srv.Close()
-	c := New(srv.URL, "k", "ws")
-	var slept []time.Duration
-	c.Sleep = func(d time.Duration) { slept = append(slept, d) }
+	})
+}
 
-	u, err := c.Me(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if u.ID != "u" || len(slept) != 2 || slept[0] != 7*time.Second {
-		t.Fatalf("user %q after sleeps %v; want u after 7s, 7s", u.ID, slept)
+func TestCancelStopsARateLimitWait(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := testClient(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Retry-After", "30")
+			w.WriteHeader(http.StatusTooManyRequests)
+		})
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		start := time.Now()
+		_, err := c.Me(ctx)
+		if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != 5*time.Second {
+			t.Fatalf("err = %v after %v, want the deadline after 5s", err, time.Since(start))
+		}
+	})
+}
+
+func TestDoesNotFollowRedirects(t *testing.T) {
+	// Following Plane's 301 for a missing slash would resend a DELETE as a
+	// GET and report success.
+	var seen []string
+	c := testClient(func(w http.ResponseWriter, r *http.Request) {
+		seen = append(seen, r.Method+" "+r.URL.Path)
+		http.Redirect(w, r, r.URL.Path+"/", http.StatusMovedPermanently)
+	})
+	_, err := c.Raw(context.Background(), http.MethodDelete, "workspaces/ws/projects/p", nil, nil)
+	apiErr, ok := errors.AsType[*APIError](err)
+	if !ok || apiErr.Status != http.StatusMovedPermanently || len(seen) != 1 {
+		t.Fatalf("err = %v, requests %v; want one DELETE answered with an HTTP 301 error", err, seen)
 	}
 }
 
-func TestGivesUpAfterMaxRetries(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusTooManyRequests)
-	}))
-	defer srv.Close()
-	c := New(srv.URL, "k", "ws")
-	c.MaxRetries = 2
-	var slept []time.Duration
-	c.Sleep = func(d time.Duration) { slept = append(slept, d) }
-
-	_, err := c.Me(context.Background())
-	var apiErr *APIError
-	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusTooManyRequests {
-		t.Fatalf("err = %v, want HTTP 429", err)
+func TestErrorBodyIsCutOnACharacterBoundary(t *testing.T) {
+	err := &APIError{Method: "GET", Path: "x/", Status: 500, Body: strings.Repeat("a", 499) + "é"}
+	if msg := err.Error(); !utf8.ValidString(msg) {
+		t.Fatalf("message is not valid UTF-8: %q", msg[len(msg)-8:])
 	}
-	// Without Retry-After the wait doubles from one second.
-	if len(slept) != 2 || slept[0] != time.Second || slept[1] != 2*time.Second {
-		t.Fatalf("slept %v, want [1s 2s]", slept)
+}
+
+func TestCommentsAreOldestFirst(t *testing.T) {
+	// Plane returns comments newest first and ignores order_by.
+	c := testClient(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"results":[
+			{"id":"c3","created_at":"2026-12-05T13:42:20Z","actor":{"id":"u","display_name":"caleb"}},
+			{"id":"c2","created_at":"2026-12-05T13:42:19Z","actor":"u"},
+			{"id":"c1","created_at":"2026-12-05T13:42:18Z","actor":"u"}],"next_page_results":false}`)
+	})
+	cms, err := c.Comments(context.Background(), "p", "i")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cms) != 3 || cms[0].ID != "c1" || cms[2].ID != "c3" || cms[2].Actor.Obj.DisplayName != "caleb" {
+		t.Fatalf("got %+v", cms)
 	}
 }
 
 func TestParseIdentifier(t *testing.T) {
-	good := map[string]Identifier{
-		"ENG-12":    {"ENG", 12},
-		"eng-12":    {"ENG", 12},
-		"WEB2-1":    {"WEB2", 1},
-		"MY-PROJ-3": {"MY-PROJ", 3},
-	}
-	for in, want := range good {
-		got, err := ParseIdentifier(in)
-		if err != nil || got != want {
-			t.Errorf("ParseIdentifier(%q) = %v, %v; want %v", in, got, err, want)
+	for _, tc := range []struct {
+		in   string
+		want Identifier
+	}{
+		{"ENG-12", Identifier{"ENG", 12}},
+		{"eng-12", Identifier{"ENG", 12}},
+		{" WEB2-1\n", Identifier{"WEB2", 1}},
+		{"MY-PROJ-3", Identifier{"MY-PROJ", 3}},
+	} {
+		got, err := ParseIdentifier(tc.in)
+		if err != nil || got != tc.want {
+			t.Errorf("ParseIdentifier(%q) = %v, %v; want %v", tc.in, got, err, tc.want)
 		}
 	}
-	for _, in := range []string{"", "ENG", "ENG-", "-12", "ENG-0", "ENG-x", "12"} {
+	for _, in := range []string{"", "ENG", "ENG-", "-12", "ENG-0", "ENG-x", "ENG-+5", "12"} {
 		if _, err := ParseIdentifier(in); err == nil {
 			t.Errorf("ParseIdentifier(%q) succeeded, want an error", in)
 		}
 	}
 }
 
-func TestRefDecodesIDsAndExpandedObjects(t *testing.T) {
+func TestExpandableDecodesIDsAndObjects(t *testing.T) {
 	var is Issue
 	data := `{"state":"s1","project":{"id":"p1","identifier":"ENG"},"assignees":["u1",{"id":"u2","email":"a@b"}],"parent":null}`
 	if err := json.Unmarshal([]byte(data), &is); err != nil {
 		t.Fatal(err)
 	}
-	var p Project
-	if is.State.ID != "s1" || is.State.As(&State{}) {
-		t.Errorf("state = %+v, want id s1 not expanded", is.State)
+	if is.State.ID != "s1" || is.State.Obj != nil {
+		t.Errorf("state = %+v, want id s1, not expanded", is.State)
 	}
-	if !is.Project.As(&p) || p.Identifier != "ENG" || is.Project.ID != "p1" {
+	if is.Project.ID != "p1" || is.Project.Obj == nil || is.Project.Obj.Identifier != "ENG" {
 		t.Errorf("project = %+v", is.Project)
 	}
-	var u User
-	if is.Assignees[0].ID != "u1" || !is.Assignees[1].As(&u) || u.Email != "a@b" {
+	if is.Assignees[0].ID != "u1" || is.Assignees[1].ID != "u2" || is.Assignees[1].Obj.Email != "a@b" {
 		t.Errorf("assignees = %+v", is.Assignees)
 	}
 	if is.Parent != nil {

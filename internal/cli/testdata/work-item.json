@@ -1,0 +1,77 @@
+{
+  "id": "90bd8517-862b-46ea-85be-efd53cbb9219",
+  "type_id": null,
+  "created_at": "2026-12-05T13:42:17.545421Z",
+  "updated_at": "2026-12-05T13:51:35.813644Z",
+  "deleted_at": null,
+  "point": null,
+  "name": "child",
+  "description_html": "<p>Hello <strong>world</strong></p>",
+  "priority": "high",
+  "start_date": null,
+  "target_date": "2026-12-20",
+  "sequence_id": 2,
+  "sort_order": 75535.0,
+  "completed_at": null,
+  "archived_at": null,
+  "is_draft": false,
+  "external_source": null,
+  "external_id": null,
+  "created_by": "3f0c6a52-7d4e-4b8a-9c1e-5a2b8d6f9e01",
+  "updated_by": "3f0c6a52-7d4e-4b8a-9c1e-5a2b8d6f9e01",
+  "project": {
+    "id": "dec67098-c6f2-4fb8-a67e-e6c25ffd9d29",
+    "identifier": "DEV",
+    "name": "Dev",
+    "cover_image": null,
+    "icon_prop": null,
+    "emoji": null,
+    "description": "",
+    "cover_image_url": null,
+    "archived_at": null
+  },
+  "workspace": "a87cdbe9-bc5c-40e3-8e5d-5d88000e9472",
+  "parent": {
+    "id": "356d4874-39e4-4dc0-a9b0-6815af008273",
+    "sequence_id": 1,
+    "project_id": "dec67098-c6f2-4fb8-a67e-e6c25ffd9d29"
+  },
+  "state": {
+    "id": "631cbfc7-8ea9-4bcf-8bb8-7b9abb59ebd8",
+    "name": "Backlog",
+    "color": "#60646C",
+    "group": "backlog"
+  },
+  "estimate_point": null,
+  "type": null,
+  "labels": [
+    {
+      "id": "cd2754b5-7ae1-4166-95b0-3efd20bdc83a",
+      "created_at": "2026-12-05T13:51:29.528460Z",
+      "updated_at": "2026-12-05T13:51:29.528477Z",
+      "deleted_at": null,
+      "name": "bug",
+      "description": "",
+      "color": "#ff0000",
+      "sort_order": 65535.0,
+      "external_source": null,
+      "external_id": null,
+      "created_by": "3f0c6a52-7d4e-4b8a-9c1e-5a2b8d6f9e01",
+      "updated_by": null,
+      "workspace": "a87cdbe9-bc5c-40e3-8e5d-5d88000e9472",
+      "project": "dec67098-c6f2-4fb8-a67e-e6c25ffd9d29",
+      "parent": null
+    }
+  ],
+  "assignees": [
+    {
+      "id": "3f0c6a52-7d4e-4b8a-9c1e-5a2b8d6f9e01",
+      "first_name": "Caleb",
+      "last_name": "Fenton",
+      "email": "caleb@example.com",
+      "avatar": "",
+      "avatar_url": null,
+      "display_name": "caleb"
+    }
+  ]
+}

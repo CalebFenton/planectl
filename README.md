@@ -3,7 +3,7 @@
 A command line client for a self-hosted [Plane](https://plane.so) workspace, built for people and coding agents. It speaks Plane's REST API v1, the API that Plane Community Edition serves, and mirrors the command layout of `linctl`.
 
 - Work items are named `PROJECT-NUMBER`, such as `ENG-12`.
-- Descriptions and comments are Markdown in and Markdown out. Plane stores HTML; planectl converts both ways, including task lists and tables in the shape Plane's editor reads.
+- Descriptions and comments are Markdown in and Markdown out. Plane stores HTML; planectl converts both ways. Task lists and tables come out in the shape Plane's editor reads. Mentions, images and embeds stay as their raw `<…-component>` HTML, so a description read, edited and written back keeps them. Other HTML in Markdown you write shows as text.
 - Every command prints a table by default and JSON with `--json` (`-j`).
 - Names work wherever an id would: project identifiers, state, label, cycle and module names, member emails, display names and `me`.
 
@@ -22,7 +22,7 @@ Create a token in Plane under Profile settings → Personal access tokens, then:
 planectl auth login --url https://plane.example.com --workspace acme
 ```
 
-planectl prompts for the token without echo, or reads it from stdin. It never takes the token as an argument. It checks the token and the workspace, then saves all three to `~/.config/planectl/config.json` with mode 600. `PLANE_URL`, `PLANE_API_KEY` and `PLANE_WORKSPACE` override the saved values; `PLANECTL_CONFIG` moves the file. `--workspace` on any command picks another workspace.
+planectl prompts for the token without echo, or reads it from stdin. It never takes the token as an argument. It checks the token and the workspace, then saves all three with mode 600 to `planectl/config.json` in the OS config directory (`~/.config` on Linux). `PLANE_URL`, `PLANE_API_KEY` and `PLANE_WORKSPACE` override the saved values; `PLANECTL_CONFIG` moves the file. `--workspace` on any command picks another workspace.
 
 ## Commands
 
@@ -42,13 +42,13 @@ planectl prompts for the token without echo, or reads it from stdin. It never ta
 | `comment list ENG-12`, `comment create ENG-12 -b TEXT` | Comments |
 | `cycle list`, `cycle issues NAME` (`-P ENG`) | Cycles and their work items |
 | `module list`, `module issues NAME` (`-P ENG`) | Modules and their work items |
-| `api METHOD PATH [-d JSON]` | Any v1 endpoint, for what no command covers |
+| `api METHOD PATH [-d JSON]` | Any v1 endpoint, for what no command covers; `:workspace` in PATH becomes the slug |
 
 `planectl <command> --help` lists every flag with examples.
 
 ### Listing work items
 
-`issue list` reads one project with `-P ENG`, else every active project. It hides completed and cancelled work items unless `--include-completed`, `--state` or `--state-group` asks for them.
+`issue list` reads one project with `-P ENG`, else every active project, and merges them in the `--sort` order (`created`, `updated`, or `priority`). It hides completed and cancelled work items unless `--include-completed`, `--state` or `--state-group` asks for them.
 
 ```sh
 planectl issue list --assignee me
@@ -92,7 +92,7 @@ git log -1 --format=%B | planectl comment create ENG-12 --body-file -
 }
 ```
 
-`parent` (the identifier) is filled by `issue get`; lists give `parent_id` only, to save a request per item.
+Empty lists print `[]`. `issue get --comments` adds `comments`, oldest first.
 
 ## Limits of Plane Community Edition
 

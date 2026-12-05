@@ -1,6 +1,7 @@
-# Tools people, hooks and CI call from the host. prek installs every other
-# hook's tool at the version its `rev` pins.
+# Tools people and the local hooks call. prek installs every other hook's
+# tool at the version its `rev` pins.
 [tools]
-go = "1.26.3"
+go = "1.26.11"
+"go:golang.org/x/vuln/cmd/govulncheck" = "1.10.0"
 golangci-lint = "2.15.0"
 prek = "0.5.11"

@@ -1,12 +1,15 @@
 package cli
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/spf13/cobra"
 
 	"github.com/CalebFenton/planectl/internal/markup"
+	"github.com/CalebFenton/planectl/internal/plane"
 )
 
 func newCommentCmd(a *app) *cobra.Command {
@@ -15,42 +18,43 @@ func newCommentCmd(a *app) *cobra.Command {
 	return cmd
 }
 
+// comments returns a work item's comments, oldest first.
+func (a *app) comments(ctx context.Context, is plane.Issue) ([]CommentView, error) {
+	cms, err := a.client.Comments(ctx, is.Project.ID, is.ID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]CommentView, 0, len(cms))
+	for _, cm := range cms {
+		c, err := commentView(cm)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, nil
+}
+
 func newCommentListCmd(a *app) *cobra.Command {
 	return &cobra.Command{
 		Use:   "list ID",
 		Short: "List a work item's comments, oldest first",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			ctx := cmd.Context()
-			if err := a.connect(); err != nil {
-				return err
-			}
-			is, err := a.getIssue(ctx, args[0])
+			is, err := a.getIssue(cmd.Context(), args[0])
 			if err != nil {
 				return err
 			}
-			cms, err := a.client.Comments(ctx, is.Project.ID, is.ID)
+			out, err := a.comments(cmd.Context(), is)
 			if err != nil {
 				return err
-			}
-			out := []CommentOut{}
-			for _, cm := range cms {
-				c, err := commentOut(cm)
-				if err != nil {
-					return err
-				}
-				out = append(out, c)
 			}
 			return a.emit(out, func() error {
 				for i, c := range out {
 					if i > 0 {
 						fmt.Fprintln(a.out)
 					}
-					when := ""
-					if c.CreatedAt != nil {
-						when = c.CreatedAt.Format("2006-01-02 15:04")
-					}
-					fmt.Fprintf(a.out, "--- %s, %s\n%s\n", c.Author, when, c.Body)
+					a.printComment(c)
 				}
 				return nil
 			})
@@ -68,15 +72,12 @@ func newCommentCreateCmd(a *app) *cobra.Command {
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
-			if err := a.connect(); err != nil {
-				return err
-			}
-			text, err := readText(body, bodyFile, "body")
+			text, err := a.readText(body, bodyFile)
 			if err != nil {
 				return err
 			}
 			if strings.TrimSpace(text) == "" {
-				return fmt.Errorf("the comment is empty: pass --body or --body-file")
+				return errors.New("the comment is empty")
 			}
 			html, err := markup.ToHTML(text)
 			if err != nil {
@@ -90,17 +91,20 @@ func newCommentCreateCmd(a *app) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			out, err := commentOut(cm)
+			out, err := commentView(cm)
 			if err != nil {
 				return err
 			}
 			return a.emit(out, func() error {
-				fmt.Fprintf(a.out, "Commented on %s\n", args[0])
-				return nil
+				v, err := a.view(ctx, is)
+				fmt.Fprintf(a.out, "Commented on %s\n", v.Identifier)
+				return err
 			})
 		},
 	}
 	cmd.Flags().StringVarP(&body, "body", "b", "", "comment, Markdown")
 	cmd.Flags().StringVar(&bodyFile, "body-file", "", "read the Markdown comment from this file (- for stdin)")
+	cmd.MarkFlagsMutuallyExclusive("body", "body-file")
+	cmd.MarkFlagsOneRequired("body", "body-file")
 	return cmd
 }
