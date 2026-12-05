@@ -1,0 +1,26 @@
+#!/bin/sh
+# third-party-licenses: print the licenses of Go and of every module compiled
+# into planectl on any release OS. The release archives carry them as
+# THIRD_PARTY_LICENSES, because those licenses travel with the binaries.
+# Fails when a module has no license file, so a new dependency cannot ship
+# without one.
+set -eu
+
+echo "planectl includes the following software."
+printf '\n==== Go (standard library and runtime) ====\n\n'
+cat "$(go env GOROOT)/LICENSE"
+
+for os in linux darwin windows; do
+	GOOS=$os go list -deps -f '{{with .Module}}{{if not .Main}}{{.Path}} {{.Dir}}{{end}}{{end}}' .
+done | sort -u | while read -r path dir; do
+	files=$(find "$dir" -maxdepth 1 -type f \( -iname 'licen[cs]e*' -o -iname 'copying*' -o -iname 'notice*' \) | sort)
+	if [ -z "$files" ]; then
+		echo "third-party-licenses: $path has no license file" >&2
+		exit 1
+	fi
+	printf '\n==== %s ====\n' "$path"
+	for f in $files; do
+		printf '\n'
+		cat "$f"
+	done
+done

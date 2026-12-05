@@ -183,4 +183,4 @@ See [AGENTS.md](AGENTS.md) for setup and checks. To release, push a tag such as 
 
 ## License
 
-Public domain: see [LICENSE](LICENSE).
+MIT: see [LICENSE](LICENSE). Each release archive also holds `THIRD_PARTY_LICENSES`, the licenses of Go and of the modules compiled into planectl.

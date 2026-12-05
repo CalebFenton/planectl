@@ -1,2 +1,4 @@
 /planectl
 /dist/
+# Written by scripts/third-party-licenses during a release.
+/THIRD_PARTY_LICENSES

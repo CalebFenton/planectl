@@ -4,6 +4,10 @@
 # Try it locally: mise exec -- goreleaser release --snapshot --clean
 version: 2
 
+before:
+  hooks:
+    - sh -c 'scripts/third-party-licenses > THIRD_PARTY_LICENSES'
+
 builds:
   - env: [CGO_ENABLED=0]
     goos: [linux, darwin, windows]
@@ -17,7 +21,7 @@ archives:
     format_overrides:
       - goos: windows
         formats: [zip]
-    files: [README.md, LICENSE, skills/planectl/SKILL.md]
+    files: [README.md, LICENSE, THIRD_PARTY_LICENSES, skills/planectl/SKILL.md]
 
 checksum:
   name_template: checksums.txt
