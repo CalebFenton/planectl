@@ -2,7 +2,7 @@
 #
 #   irm https://raw.githubusercontent.com/CalebFenton/planectl/master/install.ps1 | iex
 #
-# $env:PLANECTL_VERSION picks a release, such as v0.1.0 (default: the latest).
+# $env:PLANECTL_VERSION picks a release, such as v0.1.1 (default: the latest).
 # $env:PLANECTL_INSTALL_DIR picks the directory
 # (default: %LOCALAPPDATA%\Programs\planectl), which goes on the user's PATH.
 # No administrator rights needed.

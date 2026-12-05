@@ -3,7 +3,7 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/CalebFenton/planectl/master/install.sh | sh
 #
-# PLANECTL_VERSION picks a release, such as v0.1.0 (default: the latest).
+# PLANECTL_VERSION picks a release, such as v0.1.1 (default: the latest).
 # PLANECTL_INSTALL_DIR picks the directory (default: ~/.local/bin).
 #
 # Everything runs inside main, so a download cut short runs nothing.

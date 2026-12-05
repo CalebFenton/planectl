@@ -25,7 +25,7 @@ irm https://raw.githubusercontent.com/CalebFenton/planectl/master/install.ps1 | 
 
 It installs to `%LOCALAPPDATA%\Programs\planectl` and adds that folder to your user `PATH`. It needs no administrator rights, and the window you ran it in finds `planectl` right away.
 
-Both scripts take two environment variables: `PLANECTL_VERSION` picks a release, such as `v0.1.0`, and `PLANECTL_INSTALL_DIR` picks the folder. Run the same command again to upgrade.
+Both scripts take two environment variables: `PLANECTL_VERSION` picks a release, such as `v0.1.1`, and `PLANECTL_INSTALL_DIR` picks the folder. Run the same command again to upgrade.
 
 **With Go** 1.26 or later:
 
