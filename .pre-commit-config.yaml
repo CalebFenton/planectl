@@ -1,0 +1,83 @@
+# Static checks, run by prek (`mise install`, then `prek install` once per
+# clone). `prek run --all-files` checks the whole tree.
+default_stages: [pre-commit]
+default_install_hook_types: [pre-commit, pre-push]
+
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: check-added-large-files
+        args: ["--maxkb=500", "--enforce-all"]
+      - id: check-case-conflict
+      - id: check-merge-conflict
+      - id: check-executables-have-shebangs
+      - id: check-shebang-scripts-are-executable
+      - id: check-json
+      - id: check-toml
+      - id: check-yaml
+      - id: end-of-file-fixer
+      - id: trailing-whitespace
+      - id: mixed-line-ending
+        args: ["--fix=lf"]
+
+  - repo: https://github.com/betterleaks/betterleaks
+    rev: v1.10.1
+    hooks:
+      - id: betterleaks
+        name: Secret scan
+        entry: betterleaks git --pre-commit --redact --staged --verbose --config .betterleaks.toml
+        pass_filenames: false
+
+  - repo: https://github.com/crate-ci/typos
+    rev: v1.52.2
+    hooks:
+      - id: typos
+        # Report, never rewrite: a "typo" can be an identifier another file uses.
+        args: ["--force-exclude"]
+
+  - repo: https://github.com/rvben/rumdl-pre-commit
+    rev: v0.3.5
+    hooks:
+      - id: rumdl-fmt
+      - id: rumdl
+
+  - repo: https://github.com/ComPWA/taplo-pre-commit
+    rev: v0.9.3
+    hooks:
+      # Format only; check-toml covers syntax, and taplo's lint fetches a
+      # schema catalog over the network on every run.
+      - id: taplo-format
+
+  - repo: local
+    hooks:
+      # golangci-lint and go come from .mise.toml.
+      - id: golangci-fmt
+        name: gofmt and goimports
+        entry: mise exec -- golangci-lint fmt
+        language: system
+        types: [go]
+
+      - id: golangci-lint
+        name: golangci-lint
+        entry: mise exec -- golangci-lint run ./...
+        language: system
+        files: '(\.go|go\.(mod|sum)|\.golangci\.yml)$'
+        pass_filenames: false
+        require_serial: true
+
+      - id: go-mod-tidy
+        name: go mod tidy
+        entry: mise exec -- go mod tidy -diff
+        language: system
+        files: '(\.go|go\.(mod|sum))$'
+        pass_filenames: false
+
+      # The unit tests take about a second; none reach the network.
+      - id: go-test
+        name: go test
+        entry: mise exec -- go test ./...
+        language: system
+        files: '(\.go|go\.(mod|sum))$'
+        pass_filenames: false
+        require_serial: true

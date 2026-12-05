@@ -1,0 +1,5 @@
+[global]
+disable = [
+  # Line length: prose is one line per paragraph.
+  "MD013",
+]

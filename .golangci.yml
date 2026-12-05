@@ -1,0 +1,21 @@
+version: "2"
+
+linters:
+  default: standard
+  enable:
+    - misspell
+    - unconvert
+    - errorlint
+  exclusions:
+    presets:
+      # Unchecked fmt.Fprint* to the terminal, Close and Flush.
+      - std-error-handling
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - github.com/CalebFenton/planectl
