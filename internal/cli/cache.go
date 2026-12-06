@@ -20,6 +20,9 @@ type cache struct {
 	labels   perProject[plane.Label]
 	cycles   perProject[plane.Cycle]
 	modules  perProject[plane.Module]
+
+	archivedCycles  perProject[plane.Cycle]
+	archivedModules perProject[plane.Module]
 }
 
 // perProject holds one list per project id.
@@ -93,7 +96,12 @@ func findInProject[T any](
 		var zero T
 		return zero, err
 	}
-	return find(items, key, kind, "project "+p.Identifier, "planectl "+kind+" list -P "+p.Identifier,
+	base, archived := strings.CutPrefix(kind, "archived ")
+	listCmd := "planectl " + base + " list -P " + p.Identifier
+	if archived {
+		listCmd += " --archived"
+	}
+	return find(items, key, kind, "project "+p.Identifier, listCmd,
 		func(item T) (string, []string) {
 			id, name := idName(item)
 			return id, []string{name}
@@ -195,6 +203,18 @@ func (c *cache) cycleID(ctx context.Context, p plane.Project, name string) (stri
 
 func (c *cache) moduleID(ctx context.Context, p plane.Project, name string) (string, error) {
 	m, err := findInProject(ctx, &c.modules, c.client.Modules, p, name, "module",
+		func(m plane.Module) (string, string) { return m.ID, m.Name })
+	return m.ID, err
+}
+
+func (c *cache) archivedCycleID(ctx context.Context, p plane.Project, name string) (string, error) {
+	cy, err := findInProject(ctx, &c.archivedCycles, c.client.ArchivedCycles, p, name, "archived cycle",
+		func(cy plane.Cycle) (string, string) { return cy.ID, cy.Name })
+	return cy.ID, err
+}
+
+func (c *cache) archivedModuleID(ctx context.Context, p plane.Project, name string) (string, error) {
+	m, err := findInProject(ctx, &c.archivedModules, c.client.ArchivedModules, p, name, "archived module",
 		func(m plane.Module) (string, string) { return m.ID, m.Name })
 	return m.ID, err
 }

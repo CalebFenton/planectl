@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -71,9 +72,12 @@ type fakePlane struct {
 	states   []map[string]any
 	cycles   []map[string]any
 	comments []map[string]any
-	patches  []map[string]any
-	lists    []string // query of every work item list request
-	writes   []string // method and path of every request that is not a GET
+	// projectMembers answers every project's member list.
+	projectMembers []map[string]any
+	patches        []map[string]any
+	posts          []map[string]any // body of every POST
+	lists          []string         // query of every work item list request
+	writes         []string         // method and path of every request that is not a GET
 }
 
 // page is one page of a list, as Plane's cursor pagination answers it.
@@ -89,6 +93,19 @@ func (f *fakePlane) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer f.mu.Unlock()
 	if r.Method != http.MethodGet {
 		f.writes = append(f.writes, r.Method+" "+r.URL.Path)
+	}
+	if r.Method == http.MethodPost {
+		data, err := io.ReadAll(r.Body)
+		var body map[string]any
+		if err == nil && len(data) > 0 {
+			err = json.Unmarshal(data, &body)
+		}
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		f.posts = append(f.posts, body)
+		r.Body = io.NopCloser(bytes.NewReader(data))
 	}
 	if !strings.HasSuffix(r.URL.Path, "/") {
 		http.Redirect(w, r, r.URL.Path+"/", http.StatusMovedPermanently)
@@ -106,6 +123,16 @@ func (f *fakePlane) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		out = members
 	case route == "GET projects":
 		out = page(f.projects, "")
+	case route == "POST projects":
+		created := maps.Clone(f.posts[len(f.posts)-1])
+		created["id"] = "new-pid"
+		out = created
+	case r.Method == http.MethodGet && len(parts) == 3 && parts[2] == "project-members-lite":
+		out = page(f.projectMembers, "")
+	case r.Method == http.MethodPost && len(parts) == 3 && parts[2] == "members":
+		out = map[string]any{}
+	case r.Method == http.MethodGet && len(parts) == 3 && parts[2] == "archived-cycles":
+		out = page(nil, "")
 	case r.Method == http.MethodGet && len(parts) == 3 && parts[2] == "labels":
 		out = page(f.labels, "")
 	case r.Method == http.MethodGet && len(parts) == 3 && parts[2] == "states":
@@ -395,6 +422,21 @@ func TestFailedArgumentsChangeNothing(t *testing.T) {
 		{[]string{"issue", "list", "--state", ""}, exitUsage},
 		{[]string{"issue", "list", "--updated-since", "lately"}, exitUsage},
 		{[]string{"issue", "search", "x", "--limit", "-1"}, exitUsage},
+		{[]string{"project", "create", "Dev", "-i", "THIRTEENCHARS"}, exitUsage},
+		{[]string{"project", "create", "Dev", "-i", "D2", "--lead", "nobody"}, exitNotFound},
+		{[]string{"project", "update", "DEV"}, exitUsage},
+		{[]string{"project", "delete", "DEV"}, exitUsage},
+		{[]string{"project", "member", "add", "me", "nobody", "-P", "DEV"}, exitNotFound},
+		{[]string{"project", "member", "add", "me", "-P", "DEV", "--role", "owner"}, exitUsage},
+		{[]string{"state", "create", "Review", "-P", "DEV"}, exitUsage},
+		{[]string{"state", "create", "Review", "-P", "DEV", "--group", "doing"}, exitUsage},
+		{[]string{"state", "update", "Done", "-P", "DEV", "--default=false"}, exitUsage},
+		{[]string{"cycle", "create", "Sprint", "-P", "DEV", "--start", "2026-12-01"}, exitUsage},
+		{[]string{"cycle", "update", "Sprint", "-P", "DEV", "--start", "2026-12-01", "--end", "none"}, exitUsage},
+		{[]string{"cycle", "unarchive", "Sprint", "-P", "DEV"}, exitNotFound},
+		{[]string{"module", "create", "Billing", "-P", "DEV", "--status", "shipped"}, exitUsage},
+		{[]string{"module", "update", "Billing", "-P", "DEV", "--member", "none,me"}, exitUsage},
+		{[]string{"module", "update", "Billing", "-P", "DEV", "--target", "soon"}, exitUsage},
 	} {
 		if r := run(t, srv, tc.args...); r.code != tc.code {
 			t.Errorf("%v: exit %d (%s), want %d", tc.args, r.code, strings.TrimSpace(r.stderr), tc.code)
@@ -423,6 +465,43 @@ func TestDryRunPrintsTheRequest(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("dry run\n got %v\nwant %v", got, want)
+	}
+}
+
+func TestProjectCreateTurnsOnCyclesAndModules(t *testing.T) {
+	f := &fakePlane{}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+
+	mustRun(t, srv, "project", "create", "Engineering", "-i", "eng", "--lead", "ada")
+	want := []map[string]any{{
+		"name": "Engineering", "identifier": "ENG", "project_lead": "ada-id", "network": float64(2),
+		"cycle_view": true, "module_view": true, "intake_view": false,
+	}}
+	if !reflect.DeepEqual(f.posts, want) {
+		t.Fatalf("POST bodies\n got %v\nwant %v: Plane's API turns cycles and modules off unless asked", f.posts, want)
+	}
+}
+
+func TestProjectMemberAddSkipsMembersAndRefusesRemovedOnes(t *testing.T) {
+	dev := project("DEV")
+	f := &fakePlane{projects: []map[string]any{dev}, projectMembers: []map[string]any{
+		{"id": calebID, "display_name": "caleb", "role": 20, "is_active": true},
+	}}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+
+	mustRun(t, srv, "project", "member", "add", "me", "ada", "-P", "DEV", "--role", "guest")
+	if want := []map[string]any{{"member": "ada-id", "role": float64(5)}}; !reflect.DeepEqual(f.posts, want) {
+		t.Fatalf("POST bodies %v, want %v: caleb is a member already", f.posts, want)
+	}
+
+	f.posts, f.projectMembers = nil, []map[string]any{{"id": "ada-id", "display_name": "ada", "role": 15, "is_active": false}}
+	if r := run(t, srv, "project", "member", "add", "ada", "-P", "DEV"); r.code != exitUsage || !strings.Contains(r.stderr, "web app") {
+		t.Fatalf("removed member: exit %d, %s; want 2 pointing to the web app", r.code, r.stderr)
+	}
+	if len(f.posts) != 0 {
+		t.Fatalf("sent %v for a removed member; Plane cannot add one back", f.posts)
 	}
 }
 

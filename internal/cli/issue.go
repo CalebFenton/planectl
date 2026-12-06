@@ -40,11 +40,21 @@ func checkStateGroup(g string) (string, error) {
 
 func isNone(s string) bool { return strings.EqualFold(s, "none") }
 
+func dateValue(flag, val string) (any, error) {
+	if isNone(val) {
+		return nil, nil
+	}
+	if _, err := time.Parse(time.DateOnly, val); err != nil {
+		return nil, usagef("--%s %q is not YYYY-MM-DD", flag, val)
+	}
+	return val, nil
+}
+
 func newIssueCmd(a *app) *cobra.Command {
 	return group("issue", []string{"issues", "work-item", "wi"}, "List, read, create, change and delete work items",
 		newIssueListCmd(a), newIssueGetCmd(a), newIssueCreateCmd(a), newIssueUpdateCmd(a),
 		newIssueBatchUpdateCmd(a), newIssueDeleteCmd(a), newIssueSearchCmd(a),
-		newIssueRelateCmd(a), newIssueRelationsCmd(a), newIssueLinkCmd(a))
+		newIssueRelateCmd(a), newIssueRelationsCmd(a), newIssueActivityCmd(a), newIssueLinkCmd(a))
 }
 
 // issueFilter selects work items on the client: Community Edition's list
@@ -339,8 +349,6 @@ func (a *app) printIssue(v issueView) error {
 	return nil
 }
 
-// issueEdit holds the flags that set a work item's fields, shared by issue
-// create, update and batch-update.
 type issueEdit struct {
 	title, state, stateGroup, priority, parent string
 	startDate, targetDate                      string
@@ -518,15 +526,12 @@ func (e *issueEdit) resolve(ctx context.Context, a *app, cmd *cobra.Command, p p
 		{"start-date", "start_date", e.startDate},
 		{"target-date", "target_date", e.targetDate},
 	} {
-		switch {
-		case !set(d.flag):
-		case isNone(d.val):
-			out[d.key] = nil
-		default:
-			if _, err := time.Parse(time.DateOnly, d.val); err != nil {
-				return nil, nil, usagef("--%s %q is not YYYY-MM-DD", d.flag, d.val)
+		if set(d.flag) {
+			v, err := dateValue(d.flag, d.val)
+			if err != nil {
+				return nil, nil, err
 			}
-			out[d.key] = d.val
+			out[d.key] = v
 		}
 	}
 	var ops []membershipOp
@@ -900,6 +905,36 @@ func newIssueRelationsCmd(a *app) *cobra.Command {
 				return err
 			}
 			return a.printRelations(cmd.Context(), is)
+		}),
+	}
+}
+
+func newIssueActivityCmd(a *app) *cobra.Command {
+	return &cobra.Command{
+		Use:     "activity ID",
+		Aliases: []string{"history"},
+		Short:   "List a work item's changes, oldest first",
+		Long: `List who changed what on a work item and when, oldest first. Comments are
+not in it; planectl comment list reads them. Values are what Plane shows: a
+state's name, a priority, a description's HTML.`,
+		Args: cobra.ExactArgs(1),
+		RunE: a.online(func(cmd *cobra.Command, args []string) error {
+			ctx := cmd.Context()
+			is, err := a.getIssue(ctx, args[0])
+			if err != nil {
+				return err
+			}
+			acts, err := a.client.Activities(ctx, is.Project.ID, is.ID)
+			if err != nil {
+				return err
+			}
+			views := make([]activityView, len(acts))
+			for i, act := range acts {
+				views[i] = newActivityView(act)
+			}
+			return emitTable(a, views, []string{"TIME", "ACTOR", "CHANGE"}, func(v activityView) []string {
+				return []string{v.CreatedAt.Local().Format("2006-01-02 15:04"), cmp.Or(v.Actor.DisplayName, v.Actor.ID), v.change()}
+			})
 		}),
 	}
 }

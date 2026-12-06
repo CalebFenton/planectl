@@ -72,9 +72,9 @@ func newRoot(a *app) *cobra.Command {
 	root := &cobra.Command{
 		Use:   "planectl",
 		Short: "Read and change work items in a self-hosted Plane workspace",
-		Long: `planectl reads and changes work items, projects, states, labels, cycles and
-modules in one Plane workspace through Plane's REST API v1, the API Plane
-Community Edition serves.
+		Long: `planectl reads and changes work items, projects and their members, states,
+labels, cycles and modules in one Plane workspace through Plane's REST API v1,
+the API Plane Community Edition serves.
 
 A work item is PROJECT-NUMBER, such as ENG-12, or the browse URL Plane's web
 app shows for it. Wherever a command takes a project, state, label, cycle,

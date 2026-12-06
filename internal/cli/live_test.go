@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/CalebFenton/planectl/internal/plane"
 )
 
 // TestLive runs planectl against a real Plane instance, the only oracle for
@@ -44,11 +46,41 @@ func TestLive(t *testing.T) {
 		letters[i] = byte('A' + rand.IntN(26))
 	}
 	ident := string(letters)
-	var p struct{ ID string }
-	decode(pl("api", "POST", "workspaces/:workspace/projects/", "-d",
-		`{"name":"planectl live test `+ident+`","identifier":"`+ident+`","cycle_view":true,"module_view":true}`), &p)
-	t.Cleanup(func() { pl("api", "DELETE", "workspaces/:workspace/projects/"+p.ID+"/") })
+	var proj plane.Project
+	decode(pl("project", "create", "planectl live test "+ident, "-i", strings.ToLower(ident), "-j"), &proj)
+	t.Cleanup(func() { pl("project", "delete", ident, "--yes") })
+	if proj.Identifier != ident || !proj.CycleView || !proj.ModuleView || proj.IntakeView {
+		t.Fatalf("created project %+v, want cycles and modules on", proj)
+	}
+	decode(pl("project", "update", ident, "--intake", "--description", "scratch", "--lead", "me", "-j"), &proj)
+	if !proj.IntakeView || proj.Description != "scratch" || proj.ProjectLead == "" {
+		t.Fatalf("updated project %+v", proj)
+	}
+	pl("project", "archive", ident)
+	if r := runAgainst(t, url, key, ws, "project", "update", ident, "--name", "renamed"); r.code != exitError {
+		t.Fatalf("update of an archived project: exit %d, %s; want 1, Plane refuses it", r.code, r.stderr)
+	}
+	pl("project", "unarchive", ident)
+
+	var members []userView
+	pl("project", "member", "add", "me", "-P", ident)
+	decode(pl("project", "member", "list", "-P", ident, "-j"), &members)
+	if len(members) != 1 || members[0].Role != "admin" {
+		t.Fatalf("members %+v, want only the creator, an admin", members)
+	}
+
 	pl("label", "create", "bug", "-P", ident)
+	var review plane.State
+	decode(pl("state", "create", "In Review", "-P", ident, "--group", "started", "-j"), &review)
+	if review.Color != stateColors["started"] {
+		t.Fatalf("created state %+v, want the started group's color", review)
+	}
+	decode(pl("state", "update", "In Review", "-P", ident, "--name", "Review", "--default", "-j"), &review)
+	if review.Name != "Review" || !review.Default {
+		t.Fatalf("updated state %+v", review)
+	}
+	pl("state", "update", "Backlog", "-P", ident, "--default")
+	pl("state", "delete", "Review", "-P", ident)
 
 	desc := "## Plan\n\n- [ ] step one\n- [x] step two\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\nReturn `Vec<String>`."
 	var parent, child issueView
@@ -126,7 +158,7 @@ func TestLive(t *testing.T) {
 	}
 
 	// A cycle without dates stays open, so work items can join it.
-	pl("api", "POST", "workspaces/:workspace/projects/"+p.ID+"/cycles/", "-d", `{"name":"Sprint 1"}`)
+	pl("cycle", "create", "Sprint 1", "-P", ident)
 	pl("issue", "update", child.Identifier, "--cycle", "Sprint 1")
 	var inCycle []issueSummary
 	decode(pl("cycle", "issues", "Sprint 1", "-P", ident, "-j"), &inCycle)
@@ -139,6 +171,70 @@ func TestLive(t *testing.T) {
 	decode(pl("cycle", "issues", "Sprint 1", "-P", ident, "-j"), &inCycle)
 	if len(inCycle) != 0 {
 		t.Fatalf("cycle still holds %+v", inCycle)
+	}
+
+	// Dates go in and come out as the days given, in the project's UTC.
+	next := time.Now().UTC().AddDate(0, 0, 7).Format(time.DateOnly)
+	later := time.Now().UTC().AddDate(0, 0, 20).Format(time.DateOnly)
+	var sprint plane.Cycle
+	decode(pl("cycle", "create", "Sprint 2", "-P", ident, "--start", next, "--end", next, "-d", "two", "-j"), &sprint)
+	decode(pl("cycle", "update", "Sprint 2", "-P", ident, "--start", next, "--end", later, "--name", "Sprint 2b", "-j"), &sprint)
+	if sprint.Name != "Sprint 2b" || sprint.Description != "two" || dateOf(sprint.StartDate) != next || dateOf(sprint.EndDate) != later {
+		t.Fatalf("cycle %+v, want Sprint 2b from %s to %s", sprint, next, later)
+	}
+	// Plane transfers out of a cycle that has ended or has no dates, and
+	// archives only one that has ended.
+	pl("issue", "batch-update", child.Identifier, parent.Identifier, "--cycle", "Sprint 1")
+	decode(pl("cycle", "transfer", "Sprint 1", "Sprint 2b", "-P", ident, "-j"), &inCycle)
+	if len(inCycle) != 1 || inCycle[0].Identifier != parent.Identifier {
+		t.Fatalf("Sprint 2b holds %+v; want only the open %s, not the done %s", inCycle, parent.Identifier, child.Identifier)
+	}
+	pl("cycle", "create", "Sprint 0", "-P", ident, "--start", "2026-11-01", "--end", "2026-11-14")
+	if r := runAgainst(t, url, key, ws, "cycle", "archive", "Sprint 2b", "-P", ident); r.code != exitError {
+		t.Fatalf("archive of a cycle that has not ended: exit %d, %s; want 1", r.code, r.stderr)
+	}
+	pl("cycle", "archive", "Sprint 0", "-P", ident)
+	var cycles []plane.Cycle
+	decode(pl("cycle", "list", "-P", ident, "--archived", "-j"), &cycles)
+	if len(cycles) != 1 || cycles[0].Name != "Sprint 0" {
+		t.Fatalf("archived cycles %+v, want Sprint 0", cycles)
+	}
+	pl("cycle", "unarchive", "Sprint 0", "-P", ident)
+	pl("cycle", "delete", "Sprint 0", "-P", ident)
+	decode(pl("cycle", "list", "-P", ident, "-j"), &cycles)
+	if len(cycles) != 2 {
+		t.Fatalf("cycles %+v, want Sprint 1 and Sprint 2b", cycles)
+	}
+
+	var mod plane.Module
+	decode(pl("module", "create", "Billing", "-P", ident, "--lead", "me", "--member", "me", "--target", later, "-j"), &mod)
+	if mod.Status != "planned" || mod.Lead != me.ID || mod.TargetDate != later {
+		t.Fatalf("created module %+v", mod)
+	}
+	pl("issue", "update", child.Identifier, "--module", "Billing")
+	decode(pl("module", "update", "Billing", "-P", ident, "--status", "completed", "--lead", "none", "--target", "none", "-j"), &mod)
+	if mod.Status != "completed" || mod.Lead != "" || mod.TargetDate != "" {
+		t.Fatalf("updated module %+v", mod)
+	}
+	pl("module", "archive", "Billing", "-P", ident)
+	var modules []plane.Module
+	decode(pl("module", "list", "-P", ident, "-j"), &modules)
+	if len(modules) != 0 {
+		t.Fatalf("modules %+v after archiving the only one", modules)
+	}
+	pl("module", "unarchive", "Billing", "-P", ident)
+	var inModule []issueSummary
+	decode(pl("module", "issues", "Billing", "-P", ident, "-j"), &inModule)
+	if len(inModule) != 1 || inModule[0].Identifier != child.Identifier {
+		t.Fatalf("module holds %+v after unarchiving, want %s", inModule, child.Identifier)
+	}
+	pl("module", "delete", "Billing", "-P", ident)
+
+	var acts []activityView
+	decode(pl("issue", "activity", child.Identifier, "-j"), &acts)
+	if len(acts) == 0 || acts[0].Field != "" || acts[0].Actor.ID != me.ID ||
+		!slices.ContainsFunc(acts, func(v activityView) bool { return v.Field == "state" && v.NewValue == "Done" }) {
+		t.Fatalf("activity %+v, want the creation first and the move to Done", acts)
 	}
 
 	type link struct{ ID, URL, Title string }

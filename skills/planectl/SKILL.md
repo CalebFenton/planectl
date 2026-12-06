@@ -1,17 +1,19 @@
 ---
 name: planectl
 description: >-
-  Read and change Plane work items, comments, links, projects, states,
-  labels, cycles and modules with planectl, a CLI for Plane Community
-  Edition's REST API v1. Use when asked to "get ENG-12", "list my issues",
-  "move this to Done", "comment on ENG-12", "link the PR", or "create a Plane
-  work item". Not for deciding what to implement.
+  Read and change Plane work items, comments, links, projects and their
+  members, states, labels, cycles and modules with planectl, a CLI for Plane
+  Community Edition's REST API v1. Use when asked to "get ENG-12", "list my
+  issues", "move this to Done", "comment on ENG-12", "link the PR", "create a
+  Plane work item", "create a project", or "start a new sprint". Not for
+  deciding what to implement.
 ---
 
 # planectl
 
 Change a work item's state, assignees, labels, cycle or module only when the
-user asks. Run `planectl --help` or `planectl <command> --help` for every flag.
+user asks, and the same for projects, members, states, cycles and modules.
+Run `planectl --help` or `planectl <command> --help` for every flag.
 
 ## Read JSON, check the exit code
 
@@ -78,6 +80,24 @@ planectl issue link create ENG-12 "$PR_URL" --title "PR #42" -j
 - `comment update ENG-12 COMMENT_ID -b TEXT` edits a comment; `comment list`
   shows the ids. `issue delete ENG-12 --yes` deletes for good.
 
+## Projects, states, cycles and modules
+
+```bash
+planectl project create Engineering -i ENG --lead me -j   # cycles and modules on
+planectl project member add ada bob -P ENG -j             # --role admin|member|guest
+planectl state create "In Review" -P ENG --group started -j
+planectl cycle create "Sprint 5" -P ENG --start 2026-12-07 --end 2026-12-18 -j
+planectl cycle transfer "Sprint 4" "Sprint 5" -P ENG -j   # unfinished work items
+planectl module create Billing -P ENG --lead me --target 2027-01-31 -j
+planectl issue activity ENG-12 -j                         # who changed what, when
+```
+
+- `update` on a project, state, cycle or module changes only the flags given.
+- A cycle takes `--start` and `--end` together or neither.
+- `project delete ENG --yes` deletes every work item in it; prefer
+  `project archive ENG`. `cycle` and `module` `delete` keep the work items.
+- Plane archives only an ended cycle and a completed or cancelled module.
+
 ## Markdown
 
 Descriptions and comments are Markdown in and out. Mentions and images come
@@ -89,5 +109,7 @@ edit a description, keep them as they are. Other HTML you write shows as text.
 - A work item read does not say which cycle or modules hold it; ask
   `cycle issues` or `module issues`.
 - A relation cannot be removed through the API; use the web app.
+- A project member's role cannot be changed, a member cannot be removed, and
+  a removed member cannot be added back through the API; use the web app.
 - For anything else, `planectl api METHOD PATH [-d JSON]` calls the v1 API;
   `:workspace` in PATH becomes the slug, and paths end with `/`.

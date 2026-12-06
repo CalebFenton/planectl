@@ -61,7 +61,10 @@ planectl prompts for the key without echo, or reads it from stdin, or, when stdi
 | `auth login [URL]`, `auth status`, `auth logout` | Save, check and delete the connection |
 | `whoami`, `user list` | The token's user; the workspace's members |
 | `project list`, `project get ENG` | Projects; one project with its states and labels |
-| `state list -P ENG` | Workflow states and their groups |
+| `project create NAME -i ENG ...`, `project update ENG ...` | Create a project; change only the fields given |
+| `project archive ENG`, `project unarchive ENG`, `project delete ENG --yes` | Archive, restore or delete a project |
+| `project member list -P ENG`, `project member add USER... -P ENG [--role ROLE]` | A project's members and their roles |
+| `state list`, `state create NAME --group GROUP`, `state update STATE ...`, `state delete STATE` (`-P ENG`) | Workflow states and their groups |
 | `label list`, `label create NAME`, `label delete NAME` (`-P ENG`) | Labels |
 | `issue list` | Work items, newest first; filters below |
 | `issue get ENG-12 [--comments]` | One work item, description as Markdown |
@@ -71,14 +74,34 @@ planectl prompts for the key without echo, or reads it from stdin, or, when stdi
 | `issue delete ENG-12 --yes` | Delete a work item |
 | `issue search TEXT` | Title and number search across the workspace |
 | `issue relate ENG-1 blocking ENG-2 ...`, `issue relations ENG-1` | Relations |
+| `issue activity ENG-12` | Who changed what and when, oldest first |
 | `issue link list ENG-12`, `issue link create ENG-12 URL [--title T]`, `issue link delete ENG-12 LINK` | URLs attached to a work item; a link goes by its id or its URL |
 | `comment list ENG-12`, `comment create ENG-12 -b TEXT` | Comments; the list shows each one's id |
 | `comment update ENG-12 COMMENT_ID -b TEXT`, `comment delete ENG-12 COMMENT_ID` | Change or delete a comment |
-| `cycle list`, `cycle issues NAME` (`-P ENG`) | Cycles and their work items |
-| `module list`, `module issues NAME` (`-P ENG`) | Modules and their work items |
+| `cycle list [--archived]`, `cycle issues NAME` (`-P ENG`) | Cycles and their work items |
+| `cycle create NAME [--start DATE --end DATE]`, `cycle update NAME ...`, `cycle transfer FROM TO` (`-P ENG`) | Create and change cycles; move a cycle's unfinished work items to another |
+| `module list [--archived]`, `module issues NAME` (`-P ENG`) | Modules and their work items |
+| `module create NAME ...`, `module update NAME ...` (`-P ENG`) | Create and change modules: status, lead, members, dates |
+| `cycle` or `module` `archive NAME`, `unarchive NAME`, `delete NAME` (`-P ENG`) | Archive, restore or delete a cycle or module; its work items stay |
 | `api METHOD PATH [-d JSON]` | Any v1 endpoint, for what no command covers; `:workspace` in PATH becomes the slug |
 
-Every `list` also answers to `ls`; `issue get` and `project get` to `view` and `show`; `issue update` to `edit`; and each noun to its plural, such as `issues`. `planectl <command> --help` lists every flag with examples.
+Every `list` also answers to `ls`; `issue get` and `project get` to `view` and `show`; every `update` to `edit`; `issue activity` to `history`; and each noun to its plural, such as `issues`. `planectl <command> --help` lists every flag with examples.
+
+### Setting up a project
+
+```sh
+planectl project create Engineering -i ENG --lead ada@example.com
+planectl project member add bob carol -P ENG
+planectl project member add dave -P ENG --role guest
+planectl state create "In Review" -P ENG --group started
+planectl cycle create "Sprint 1" -P ENG --start 2026-12-07 --end 2026-12-18
+planectl module create Billing -P ENG --lead bob --member bob,carol --target 2027-01-31
+```
+
+- `project create` turns cycles and modules on, as Plane's web app does; Plane's API turns them off unless asked. `--cycles=false`, `--modules=false` and `--intake` change that, on create and on update. `--private` shows the project to its members only.
+- `project member add` gives the role `member` unless `--role` says `admin` or `guest`. Plane refuses a role above the user's workspace role. A user who is already a member keeps their role.
+- A cycle takes both dates or neither; one without dates is a draft. `cycle update` changes dates together too.
+- `module update --member` replaces every member; Plane drops users who are not project members. `none` clears `--lead`, `--member`, `--start` and `--target`.
 
 ### Listing work items
 
@@ -172,8 +195,10 @@ These come from the API, not from planectl:
 
 - No server-side filtering or query language; `issue list` filters on the client.
 - A relation cannot be removed through v1; use the web app.
+- A project member's role cannot be changed, a member cannot be removed, and a removed member cannot be added back through v1: those need the membership's id, and the member list gives user ids ([makeplane/plane#9955](https://github.com/makeplane/plane/issues/9955)). Use the web app.
+- Plane archives only a cycle that has ended and a module that is completed or cancelled. It refuses to change a cycle that has ended, and anything archived.
 - A work item read does not say which cycle or modules hold it; `cycle issues` and `module issues` answer that from the other side.
-- Pages, intake, the v2 API and OAuth apps are Commercial Edition features.
+- Community Edition's v1 API has no pages endpoints; the v2 API and OAuth apps are Commercial Edition features. Intake works on Community Edition once a project turns it on (`project update ENG --intake`); planectl has no intake commands, and `planectl api` reaches `projects/ID/intake-issues/`.
 
 One limit is planectl's: Markdown tables have no line breaks inside a cell, so a table whose cells hold more than one paragraph or line comes out as plain paragraphs.
 

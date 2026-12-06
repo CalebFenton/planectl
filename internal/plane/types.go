@@ -22,17 +22,36 @@ type Project struct {
 	Name        string     `json:"name"`
 	Identifier  string     `json:"identifier"`
 	Description string     `json:"description"`
+	Network     int        `json:"network"`      // NetworkPublic or NetworkPrivate
+	ProjectLead string     `json:"project_lead"` // user id
 	CycleView   bool       `json:"cycle_view"`
 	ModuleView  bool       `json:"module_view"`
+	IntakeView  bool       `json:"intake_view"`
 	ArchivedAt  *time.Time `json:"archived_at"`
+}
+
+// A project's network says who may see and join it: every workspace member
+// but guests, or only the members it adds. Plane calls private "secret".
+const (
+	NetworkPrivate = 0
+	NetworkPublic  = 2
+)
+
+// ProjectMember is a user in a project's member list. Its ID is the user's
+// id, not the membership's, and Role is the project role.
+type ProjectMember struct {
+	User
+	IsActive bool `json:"is_active"`
 }
 
 // State is a workflow state of one project.
 type State struct {
-	ID    string `json:"id"`
-	Name  string `json:"name"`
-	Group string `json:"group"` // backlog, unstarted, started, completed, cancelled
-	Color string `json:"color"`
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Group       string `json:"group"` // backlog, unstarted, started, completed, cancelled
+	Color       string `json:"color"`
+	Description string `json:"description"`
+	Default     bool   `json:"default"` // the state new work items get
 }
 
 // Label is a label of one project.
@@ -46,6 +65,8 @@ type Label struct {
 type Cycle struct {
 	ID              string     `json:"id"`
 	Name            string     `json:"name"`
+	Description     string     `json:"description"`
+	OwnedBy         string     `json:"owned_by"` // user id
 	StartDate       *time.Time `json:"start_date"`
 	EndDate         *time.Time `json:"end_date"`
 	TotalIssues     int        `json:"total_issues"`
@@ -56,7 +77,11 @@ type Cycle struct {
 type Module struct {
 	ID          string `json:"id"`
 	Name        string `json:"name"`
+	Description string `json:"description"`
 	Status      string `json:"status"`
+	Lead        string `json:"lead"`        // user id
+	StartDate   string `json:"start_date"`  // YYYY-MM-DD
+	TargetDate  string `json:"target_date"` // YYYY-MM-DD
 	TotalIssues int    `json:"total_issues"`
 }
 
@@ -90,6 +115,18 @@ type Comment struct {
 	CommentHTML string           `json:"comment_html"`
 	Actor       Expandable[User] `json:"actor"`
 	CreatedAt   time.Time        `json:"created_at"`
+}
+
+// Activity is one change in a work item's history. OldValue and NewValue
+// are what Plane shows: a state's name, a priority, a description's HTML.
+type Activity struct {
+	ID        string           `json:"id"`
+	Verb      string           `json:"verb"`  // created, updated, deleted
+	Field     string           `json:"field"` // empty when the work item itself was created
+	OldValue  string           `json:"old_value"`
+	NewValue  string           `json:"new_value"`
+	Actor     Expandable[User] `json:"actor"`
+	CreatedAt time.Time        `json:"created_at"`
 }
 
 // Link is a URL attached to a work item.

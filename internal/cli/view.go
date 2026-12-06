@@ -69,7 +69,37 @@ type commentView struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
-// roleName names Plane's workspace role codes.
+type activityView struct {
+	ID        string    `json:"id"`
+	Actor     userView  `json:"actor"`
+	Verb      string    `json:"verb"`
+	Field     string    `json:"field,omitempty"`
+	OldValue  string    `json:"old_value,omitempty"`
+	NewValue  string    `json:"new_value,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+func newActivityView(act plane.Activity) activityView {
+	return activityView{
+		ID: act.ID, Actor: expandedUser(act.Actor), Verb: act.Verb, Field: act.Field,
+		OldValue: act.OldValue, NewValue: act.NewValue, CreatedAt: act.CreatedAt,
+	}
+}
+
+// change leaves out a description's values: each is a whole HTML document.
+func (v activityView) change() string {
+	if v.Field == "" {
+		return v.Verb
+	}
+	s := v.Verb + " " + v.Field
+	if v.Field == "description" || v.OldValue == "" && v.NewValue == "" {
+		return s
+	}
+	oneLine := func(s string) string { return orDash(truncate(strings.Join(strings.Fields(s), " "), 40)) }
+	return s + ": " + oneLine(v.OldValue) + " → " + oneLine(v.NewValue)
+}
+
+// roleName names Plane's workspace and project role codes.
 func roleName(role int) string {
 	switch role {
 	case 0:

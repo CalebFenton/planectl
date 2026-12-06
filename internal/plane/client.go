@@ -128,6 +128,12 @@ func post[T any](ctx context.Context, c *Client, path string, body any) (T, erro
 	return out, err
 }
 
+func patch[T any](ctx context.Context, c *Client, path string, body any) (T, error) {
+	var out T
+	err := c.do(ctx, http.MethodPatch, path, nil, body, &out)
+	return out, err
+}
+
 // Raw sends one request to /api/v1/<path>, which must end with a slash,
 // and returns the response body. A non-nil body is sent as JSON.
 func (c *Client) Raw(ctx context.Context, method, path string, query url.Values, body any) ([]byte, error) {

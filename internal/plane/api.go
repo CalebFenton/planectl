@@ -36,9 +36,67 @@ func (c *Client) Projects(ctx context.Context) ([]Project, error) {
 	return list[Project](ctx, c, c.workspacePath("projects"), nil)
 }
 
+// CreateProject creates a project. Plane makes the key's user and the lead
+// its admins and gives it the default states.
+func (c *Client) CreateProject(ctx context.Context, fields map[string]any) (Project, error) {
+	return post[Project](ctx, c, c.workspacePath("projects"), fields)
+}
+
+// UpdateProject changes a project's fields. Plane refuses to change an
+// archived project.
+func (c *Client) UpdateProject(ctx context.Context, projectID string, fields map[string]any) (Project, error) {
+	return patch[Project](ctx, c, c.projectPath(projectID), fields)
+}
+
+// DeleteProject deletes a project with its work items, cycles and modules.
+func (c *Client) DeleteProject(ctx context.Context, projectID string) error {
+	return c.do(ctx, http.MethodDelete, c.projectPath(projectID), nil, nil, nil)
+}
+
+// ArchiveProject archives a project: it stays readable, and Plane refuses
+// to change it.
+func (c *Client) ArchiveProject(ctx context.Context, projectID string) error {
+	return c.do(ctx, http.MethodPost, c.projectPath(projectID, "archive"), nil, nil, nil)
+}
+
+// UnarchiveProject restores an archived project.
+func (c *Client) UnarchiveProject(ctx context.Context, projectID string) error {
+	return c.do(ctx, http.MethodDelete, c.projectPath(projectID, "archive"), nil, nil, nil)
+}
+
+// ProjectMembers lists a project's members with their project roles,
+// removed ones too.
+func (c *Client) ProjectMembers(ctx context.Context, projectID string) ([]ProjectMember, error) {
+	return list[ProjectMember](ctx, c, c.projectPath(projectID, "project-members-lite"), nil)
+}
+
+// AddProjectMember adds a workspace member to a project. Plane refuses a
+// role above the user's workspace role, and a user who is or was a member.
+func (c *Client) AddProjectMember(ctx context.Context, projectID, userID string, role int) error {
+	return c.do(ctx, http.MethodPost, c.projectPath(projectID, "members"), nil,
+		map[string]any{"member": userID, "role": role}, nil)
+}
+
 // States lists a project's workflow states.
 func (c *Client) States(ctx context.Context, projectID string) ([]State, error) {
 	return list[State](ctx, c, c.projectPath(projectID, "states"), nil)
+}
+
+// CreateState adds a workflow state to a project.
+func (c *Client) CreateState(ctx context.Context, projectID string, fields map[string]any) (State, error) {
+	return post[State](ctx, c, c.projectPath(projectID, "states"), fields)
+}
+
+// UpdateState changes a state's fields. Making one state the default makes
+// the others not.
+func (c *Client) UpdateState(ctx context.Context, projectID, stateID string, fields map[string]any) (State, error) {
+	return patch[State](ctx, c, c.projectPath(projectID, "states", stateID), fields)
+}
+
+// DeleteState deletes a state. Plane refuses the default state and a state
+// that work items are in.
+func (c *Client) DeleteState(ctx context.Context, projectID, stateID string) error {
+	return c.do(ctx, http.MethodDelete, c.projectPath(projectID, "states", stateID), nil, nil, nil)
 }
 
 // Labels lists a project's labels.
@@ -46,14 +104,86 @@ func (c *Client) Labels(ctx context.Context, projectID string) ([]Label, error) 
 	return list[Label](ctx, c, c.projectPath(projectID, "labels"), nil)
 }
 
-// Cycles lists a project's cycles.
+// Cycles lists a project's cycles but the archived ones.
 func (c *Client) Cycles(ctx context.Context, projectID string) ([]Cycle, error) {
 	return list[Cycle](ctx, c, c.projectPath(projectID, "cycles"), nil)
 }
 
-// Modules lists a project's modules.
+// ArchivedCycles lists a project's archived cycles.
+func (c *Client) ArchivedCycles(ctx context.Context, projectID string) ([]Cycle, error) {
+	return list[Cycle](ctx, c, c.projectPath(projectID, "archived-cycles"), nil)
+}
+
+// CreateCycle creates a cycle. Plane takes start_date and end_date both or
+// neither, and refuses a cycle in a project with cycles turned off.
+func (c *Client) CreateCycle(ctx context.Context, projectID string, fields map[string]any) (Cycle, error) {
+	return post[Cycle](ctx, c, c.projectPath(projectID, "cycles"), fields)
+}
+
+// UpdateCycle changes a cycle's fields. Plane refuses to change a cycle
+// that has ended or is archived.
+func (c *Client) UpdateCycle(ctx context.Context, projectID, cycleID string, fields map[string]any) (Cycle, error) {
+	return patch[Cycle](ctx, c, c.projectPath(projectID, "cycles", cycleID), fields)
+}
+
+// DeleteCycle deletes a cycle; its work items stay.
+func (c *Client) DeleteCycle(ctx context.Context, projectID, cycleID string) error {
+	return c.deleteGroup(ctx, "cycle", projectID, cycleID)
+}
+
+// ArchiveCycle archives a cycle that has ended.
+func (c *Client) ArchiveCycle(ctx context.Context, projectID, cycleID string) error {
+	return c.archive(ctx, "cycle", projectID, cycleID)
+}
+
+// UnarchiveCycle restores an archived cycle.
+func (c *Client) UnarchiveCycle(ctx context.Context, projectID, cycleID string) error {
+	return c.unarchive(ctx, "cycle", projectID, cycleID)
+}
+
+// TransferCycleIssues moves the work items of a cycle that are not
+// completed or cancelled to another cycle. Plane refuses while the first
+// cycle's end date is ahead.
+func (c *Client) TransferCycleIssues(ctx context.Context, projectID, fromID, toID string) error {
+	return c.do(ctx, http.MethodPost, c.projectPath(projectID, "cycles", fromID, "transfer-issues"), nil,
+		map[string]string{"new_cycle_id": toID}, nil)
+}
+
+// Modules lists a project's modules but the archived ones.
 func (c *Client) Modules(ctx context.Context, projectID string) ([]Module, error) {
 	return list[Module](ctx, c, c.projectPath(projectID, "modules"), nil)
+}
+
+// ArchivedModules lists a project's archived modules.
+func (c *Client) ArchivedModules(ctx context.Context, projectID string) ([]Module, error) {
+	return list[Module](ctx, c, c.projectPath(projectID, "archived-modules"), nil)
+}
+
+// CreateModule creates a module. Plane drops members who are not project
+// members, and refuses a module in a project with modules turned off.
+func (c *Client) CreateModule(ctx context.Context, projectID string, fields map[string]any) (Module, error) {
+	return post[Module](ctx, c, c.projectPath(projectID, "modules"), fields)
+}
+
+// UpdateModule changes a module's fields; members replaces them all. Plane
+// refuses to change an archived module.
+func (c *Client) UpdateModule(ctx context.Context, projectID, moduleID string, fields map[string]any) (Module, error) {
+	return patch[Module](ctx, c, c.projectPath(projectID, "modules", moduleID), fields)
+}
+
+// DeleteModule deletes a module; its work items stay.
+func (c *Client) DeleteModule(ctx context.Context, projectID, moduleID string) error {
+	return c.deleteGroup(ctx, "module", projectID, moduleID)
+}
+
+// ArchiveModule archives a completed or cancelled module.
+func (c *Client) ArchiveModule(ctx context.Context, projectID, moduleID string) error {
+	return c.archive(ctx, "module", projectID, moduleID)
+}
+
+// UnarchiveModule restores an archived module.
+func (c *Client) UnarchiveModule(ctx context.Context, projectID, moduleID string) error {
+	return c.unarchive(ctx, "module", projectID, moduleID)
 }
 
 // CreateLabel adds a label to a project. An empty color lets Plane pick.
@@ -103,8 +233,18 @@ func (c *Client) ModuleIssues(ctx context.Context, projectID, moduleID string) (
 	return list[Issue](ctx, c, c.projectPath(projectID, "modules", moduleID, "module-issues"), expandQuery())
 }
 
-// addTo and removeFrom serve cycles and modules, whose membership
-// endpoints differ only in the kind's name.
+func (c *Client) deleteGroup(ctx context.Context, kind, projectID, groupID string) error {
+	return c.do(ctx, http.MethodDelete, c.projectPath(projectID, kind+"s", groupID), nil, nil, nil)
+}
+
+func (c *Client) archive(ctx context.Context, kind, projectID, groupID string) error {
+	return c.do(ctx, http.MethodPost, c.projectPath(projectID, kind+"s", groupID, "archive"), nil, nil, nil)
+}
+
+func (c *Client) unarchive(ctx context.Context, kind, projectID, groupID string) error {
+	return c.do(ctx, http.MethodDelete, c.projectPath(projectID, "archived-"+kind+"s", groupID, "unarchive"), nil, nil, nil)
+}
+
 func (c *Client) addTo(ctx context.Context, kind, projectID, groupID, issueID string) error {
 	return c.do(ctx, http.MethodPost, c.projectPath(projectID, kind+"s", groupID, kind+"-issues"), nil,
 		map[string][]string{"issues": {issueID}}, nil)
@@ -223,10 +363,15 @@ func (c *Client) CreateComment(ctx context.Context, projectID, issueID, html str
 
 // UpdateComment replaces a comment's HTML.
 func (c *Client) UpdateComment(ctx context.Context, projectID, issueID, commentID, html string) (Comment, error) {
-	var cm Comment
-	err := c.do(ctx, http.MethodPatch, c.projectPath(projectID, "work-items", issueID, "comments", commentID), nil,
-		map[string]string{"comment_html": html}, &cm)
-	return cm, err
+	return patch[Comment](ctx, c, c.projectPath(projectID, "work-items", issueID, "comments", commentID),
+		map[string]string{"comment_html": html})
+}
+
+// Activities lists a work item's history, oldest first. Plane leaves out
+// comments, which Comments reads.
+func (c *Client) Activities(ctx context.Context, projectID, issueID string) ([]Activity, error) {
+	return list[Activity](ctx, c, c.projectPath(projectID, "work-items", issueID, "activities"),
+		url.Values{"expand": {"actor"}, "order_by": {"created_at"}})
 }
 
 // DeleteComment deletes a comment.
